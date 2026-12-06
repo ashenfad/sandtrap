@@ -47,6 +47,7 @@ from .policy import Policy
 from .prints import Fanout, PrintRenderer, PrintRendering, require_reprobate
 from .resource_limits import get_rss_bytes, memory_limit_context
 from .rewriter import Rewriter, take_future
+from .sleep import current_stop_check
 
 _exec_counter = itertools.count(1)
 _INTERNAL_KEYS = {
@@ -501,7 +502,8 @@ class Sandbox:
 
         Safe to call from any thread.  The sandbox will raise
         ``StCancelled`` at the next checkpoint (loop iteration or
-        function entry).
+        function entry), or within 50 ms if the code is in a granted
+        ``time.sleep``.
         """
         self._cancel_flag.set()
 
@@ -771,6 +773,8 @@ class Sandbox:
         if gates is not None:
             token = current_clock.set(gates["__st_host_clock__"])
             stack.callback(current_clock.reset, token)
+            token = current_stop_check.set(gates["__st_stop_check__"])
+            stack.callback(current_stop_check.reset, token)
         if self.policy.memory_limit is not None:
             stack.enter_context(memory_limit_context(self.policy.memory_limit))
 

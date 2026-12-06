@@ -236,7 +236,7 @@ If using `VirtualFS` or another non-`IsolatedFS` filesystem, there's no host pat
 
 ### A hard deadline
 
-The timeout is checked as the code runs: at checkpoints in the rewritten code, and at its awaits. Code blocked in a call that doesn't come back to it (a granted HTTP client waiting on a socket, `time.sleep`, a long loop inside a C extension) runs on past the timeout. If it returns at once after that call, nothing checks again, and the result comes back as a success however late it is.
+The timeout is checked as the code runs: at checkpoints in the rewritten code, and at its awaits. Code blocked in a call that doesn't come back to it (a granted HTTP client waiting on a socket, a long loop inside a C extension) runs on past the timeout. If it returns at once after that call, nothing checks again, and the result comes back as a success however late it is. (A granted `time.sleep` is not such a call: it checks for a cancel and the timeout as it waits.)
 
 `deadline=` on `exec()` and `aexec()` is a limit this process keeps instead:
 

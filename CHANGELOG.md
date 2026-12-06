@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **A cancel or the timeout now ends a sandboxed `time.sleep`.** Sandboxed
+  code gets a sleep that checks for both every 50 ms, instead of one that holds
+  them off until it returns.
+
 ## 0.5.7 - 2026-12-05
 
 ### Changed

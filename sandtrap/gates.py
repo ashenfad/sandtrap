@@ -28,6 +28,8 @@ from .policy import (
 )
 from .resource_limits import get_rss_bytes
 from .rewriter import Rewriter, take_future
+from .sleep import REAL_SLEEP, current_stop_check
+from .sleep import sleep as sandbox_sleep
 
 
 class _SafeFormatter(_string_mod.Formatter):
@@ -645,7 +647,11 @@ def make_gates(
         return f"Import of '{module_name}' is not allowed"
 
     def _maybe_wrap_privileged(value: Any, reg: Any, member_name: str) -> Any:
-        """Wrap *value* if its registration requires network or host-fs access."""
+        """*value* as sandboxed code gets it: ``time.sleep`` swapped for the
+        sleep a cancel or the timeout can end, then wrapped if its
+        registration requires network, host-fs or host-time."""
+        if value is REAL_SLEEP:
+            value = sandbox_sleep
         if not callable(value) or reg is None:
             return value
         needs_network, needs_host_fs, is_host_time = _member_grants(reg, member_name)
@@ -1110,6 +1116,21 @@ def make_gates(
                     f"Execution exceeded {policy.memory_limit}MB memory limit"
                 )
 
+    def _stop_check() -> None:
+        """__st_checkpoint__'s cancel and timeout tests alone, for a
+        sandboxed sleep to run as it waits (sandtrap.sleep). It takes no
+        tick, the wait being one call, and leaves memory to the next
+        checkpoint."""
+        if _cancel_flag_box[0] is not None and _cancel_flag_box[0].is_set():
+            raise StCancelled("Execution cancelled")
+        if (
+            _start_time_box[0] is not None
+            and timeout is not None
+            and not _host_clock.paused
+            and time.monotonic() - _start_time_box[0] > timeout
+        ):
+            raise StTimeout(f"Execution exceeded {timeout}s timeout")
+
     def __st_capture_context__(fn: Any) -> Any:
         """Wrap a callable to restore sandbox ContextVars when called outside exec.
 
@@ -1141,10 +1162,12 @@ def make_gates(
                 )
                 tok_net = network_allowed.set(captured_net)
                 tok_clock = current_clock.set(_host_clock)
+                tok_stop = current_stop_check.set(_stop_check)
                 try:
                     return await fn(*args, **kwargs)
                 finally:
                     _callback_depth[0] -= 1
+                    current_stop_check.reset(tok_stop)
                     current_clock.reset(tok_clock)
                     network_allowed.reset(tok_net)
                     if tok_fs is not None:
@@ -1164,10 +1187,12 @@ def make_gates(
                 )
                 tok_net = network_allowed.set(captured_net)
                 tok_clock = current_clock.set(_host_clock)
+                tok_stop = current_stop_check.set(_stop_check)
                 try:
                     return fn(*args, **kwargs)
                 finally:
                     _callback_depth[0] -= 1
+                    current_stop_check.reset(tok_stop)
                     current_clock.reset(tok_clock)
                     network_allowed.reset(tok_net)
                     if tok_fs is not None:
@@ -1181,6 +1206,7 @@ def make_gates(
     gates["__st_memory__"] = _memory_box
     gates["__st_in_exec__"] = _in_exec_box
     gates["__st_host_clock__"] = _host_clock
+    gates["__st_stop_check__"] = _stop_check
     gates.update(
         {
             "__st_getattr__": __st_getattr__,
