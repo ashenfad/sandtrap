@@ -3,14 +3,15 @@
 A cancel and the timeout are checked between the code's own steps, so a call
 that blocks holds both off until it returns, and ``time.sleep`` is the
 blocking call code reaches for most when it waits. The gates hand out
-:func:`sleep` instead: it waits in short slices and runs the running
+:data:`sleep` instead: it waits in short slices and runs the running
 execution's stop check between them, which raises ``StCancelled`` or
 ``StTimeout`` as a checkpoint would.
 
 The stop check is looked up when the sleep runs, not bound when it is handed
 out, so a binding carried into a later execution answers to that execution's
-cancel and timeout. Being a module-level function, it pickles by reference,
-as the real one does.
+cancel and timeout. It is a module-level instance rather than a function,
+so that it behaves as the built-in does where a function wouldn't: stored on
+a class it is not bound as a method, and it pickles by reference.
 """
 
 from __future__ import annotations
@@ -49,24 +50,44 @@ def _length(seconds: Any) -> float | None:
     return length
 
 
-def sleep(seconds: Any) -> None:
-    length = _length(seconds)
-    if length is None:
-        # time.sleep refuses it, with its own error as this Python words it.
-        REAL_SLEEP(seconds)
-        return
-    end = time.monotonic() + length
-    while True:
-        check = current_stop_check.get()
-        if check is not None:
-            check()
-        left = end - time.monotonic()
-        if left <= SLICE:
-            # The last slice always sleeps, so a sleep(0) still lets other
-            # threads run, as the real one does.
-            REAL_SLEEP(max(left, 0.0))
+class _Sleep:
+    """The type of :data:`sleep`. Having no ``__get__``, an instance is not
+    bound as a method when code stores it on a class, as the built-in isn't."""
+
+    def __init__(self) -> None:
+        # Read as the built-in's are; the sandbox reads these dunders out
+        # of the instance __dict__ only.
+        self.__name__ = "sleep"
+        self.__qualname__ = "sleep"
+        self.__doc__ = REAL_SLEEP.__doc__
+
+    def __call__(self, seconds: Any) -> None:
+        length = _length(seconds)
+        if length is None:
+            # time.sleep refuses it, with its own error as this Python
+            # words it.
+            REAL_SLEEP(seconds)
             return
-        REAL_SLEEP(SLICE)
+        end = time.monotonic() + length
+        while True:
+            check = current_stop_check.get()
+            if check is not None:
+                check()
+            left = end - time.monotonic()
+            if left <= SLICE:
+                # The last slice always sleeps, so a sleep(0) still lets
+                # other threads run, as the real one does.
+                REAL_SLEEP(max(left, 0.0))
+                return
+            REAL_SLEEP(SLICE)
+
+    def __reduce__(self) -> str:
+        # Pickled (and copied) as this module's global of that name.
+        return "sleep"
+
+    def __repr__(self) -> str:
+        return "<sandtrap sleep>"
 
 
-sleep.__doc__ = REAL_SLEEP.__doc__
+sleep = _Sleep()
+"""The sleep sandboxed code gets in place of ``time.sleep``."""
