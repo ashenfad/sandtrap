@@ -171,6 +171,58 @@ def test_a_sleep_refuses_what_time_sleep_refuses(arg):
     assert str(result.error) == str(expected.value)
 
 
+def test_a_refused_length_is_not_read_again():
+    """time.sleep gets the length the sleep already read, not the object to
+    read again, so an __index__ that answers -1 and then 60 is refused, not
+    slept through unchecked."""
+    source = (
+        "calls = []\n"
+        "class Shifty:\n"
+        "    def __index__(self):\n"
+        "        calls.append(1)\n"
+        "        return -1 if len(calls) == 1 else 60\n"
+        "import time\n"
+        "time.sleep(Shifty())"
+    )
+    with _sandbox("none") as sb:
+        started = time.monotonic()
+        result = sb.exec(source, timeout=0.3)
+        took = time.monotonic() - started
+    assert isinstance(result.error, ValueError)
+    assert str(result.error) == "sleep length must be non-negative"
+    assert result.namespace["calls"] == [1]
+    assert took < 0.3 + PROMPT
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "class Liar(int):\n"
+        "    def __lt__(self, other):\n"
+        "        return True\n"
+        "    def __ne__(self, other):\n"
+        "        return True\n"
+        "n = Liar(60)",
+        "class Liar(float):\n"
+        "    def __lt__(self, other):\n"
+        "        return True\n"
+        "    def __ne__(self, other):\n"
+        "        return True\n"
+        "n = Liar(60.0)",
+    ],
+    ids=["int", "float"],
+)
+def test_a_number_subclass_cannot_talk_its_way_past_the_checks(number):
+    """Comparisons that claim a length of 60 is negative or NaN don't send
+    it to the real sleep: the sleep compares the plain number."""
+    with _sandbox("none") as sb:
+        started = time.monotonic()
+        result = sb.exec(f"{number}\nimport time\ntime.sleep(n)", timeout=0.3)
+        took = time.monotonic() - started
+    assert isinstance(result.error, StTimeout)
+    assert took < 0.3 + PROMPT
+
+
 def test_a_sleep_takes_no_ticks():
     """The slices it waits in are one call, not steps of the code."""
     with _sandbox("none", tick_limit=5) as sb:

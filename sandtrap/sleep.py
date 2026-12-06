@@ -17,6 +17,7 @@ a class it is not bound as a method, and it pickles by reference.
 from __future__ import annotations
 
 import contextvars
+import inspect
 import operator
 import time
 from collections.abc import Callable
@@ -36,18 +37,18 @@ or ``StTimeout`` when the execution should stop. ``None`` outside one."""
 
 
 def _length(seconds: Any) -> float | None:
-    """*seconds* as a length ``time.sleep`` takes: a float, or an integer
-    by ``__index__``, neither NaN nor negative. ``None`` for anything else."""
-    if isinstance(seconds, float):
-        length: float = seconds
-    else:
-        try:
-            length = operator.index(seconds)
-        except TypeError:
-            return None
-    if length != length or length < 0:  # NaN, or negative
+    """*seconds* read as ``time.sleep`` reads it, as an exact float or int,
+    or ``None`` for an object it doesn't read as a number at all.
+
+    The object's own code runs at most once: its ``__index__``, if it has
+    one. What comes back is a plain number, so comparing it or handing it
+    to ``time.sleep`` runs nothing of the object's, and no later answer can
+    disagree with the first."""
+    if issubclass(type(seconds), float):
+        return float.__float__(seconds)
+    if inspect.getattr_static(type(seconds), "__index__", None) is None:
         return None
-    return length
+    return operator.index(seconds)  # an exact int, whatever the object's type
 
 
 class _Sleep:
@@ -63,10 +64,12 @@ class _Sleep:
 
     def __call__(self, seconds: Any) -> None:
         length = _length(seconds)
-        if length is None:
-            # time.sleep refuses it, with its own error as this Python
-            # words it.
-            REAL_SLEEP(seconds)
+        if length is None or length != length or length < 0:
+            # Not a number, NaN or negative: time.sleep refuses it at once,
+            # with its own error as this Python words it. It gets the plain
+            # number where there is one, and otherwise an object it reads
+            # no number from, so none of the object's code runs again.
+            REAL_SLEEP(seconds if length is None else length)
             return
         end = time.monotonic() + length
         while True:
