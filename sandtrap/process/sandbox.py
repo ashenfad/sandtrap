@@ -1319,8 +1319,8 @@ class ProcessSandbox:
         the deadline the worker is killed and the result's error is a
         :class:`~sandtrap.StDeadline`, which is a ``StTimeout``. The
         timeout is checked as the code runs, so code blocked in a call (a
-        granted library waiting on a socket, ``time.sleep``) runs on past
-        it until the call returns. The deadline is kept by this process
+        granted library waiting on a socket, say; a granted ``time.sleep``
+        checks as it waits) runs on past it until the call returns. The deadline is kept by this process
         instead, and stops for neither that nor host time. A late result
         is never returned as a success: one still arriving at the deadline
         is cut off by the kill, and one received after it is discarded. An
