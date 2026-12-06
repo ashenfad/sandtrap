@@ -4,6 +4,8 @@ holding them off until it returns."""
 from __future__ import annotations
 
 import asyncio
+import copy
+import pickle
 import threading
 import time
 
@@ -110,6 +112,30 @@ def test_a_sleep_looks_like_time_sleep():
     assert result.error is None, result.error
     assert result.namespace["name"] == "sleep"
     assert result.namespace["doc"] == time.sleep.__doc__
+
+
+def test_a_sleep_stored_on_a_class_is_not_bound_as_a_method():
+    """As with the built-in, an instance doesn't pass itself as the length."""
+    with _sandbox("none") as sb:
+        result = sb.exec(
+            "import time\n"
+            "class Worker:\n"
+            "    wait = time.sleep\n"
+            "Worker().wait(0)\n"
+            "Worker.wait(0)\n"
+            "ok = True"
+        )
+    assert result.error is None, result.error
+    assert result.namespace["ok"] is True
+
+
+def test_a_sleep_pickles_and_copies_as_itself():
+    with _sandbox("none") as sb:
+        nap = sb.exec("from time import sleep").namespace["sleep"]
+    assert nap is not time.sleep
+    assert pickle.loads(pickle.dumps(nap)) is nap
+    assert copy.copy(nap) is nap
+    assert copy.deepcopy(nap) is nap
 
 
 @pytest.mark.parametrize("isolation", ISOLATIONS)
