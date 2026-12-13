@@ -1,4 +1,4 @@
-from .builtins import passthrough_stdio
+from .builtins import current_sys, passthrough_stdio
 from .clock import host_time
 from .errors import (
     StCancelled,
@@ -43,6 +43,7 @@ __all__ = [
     "StPolicyNotPortable",
     "StValidationError",
     "VirtualFS",
+    "current_sys",
     "host_time",
     "passthrough_stdio",
     "sandbox",

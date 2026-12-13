@@ -1506,6 +1506,7 @@ class ProcessSandbox:
                         prints=msg.prints,
                         rendered_prints=msg.rendered_prints,
                         print_count=msg.print_count,
+                        exit_code=msg.exit_code,
                         isolation=self._isolation_status,
                         dropped=msg.dropped,
                     )

@@ -170,3 +170,43 @@ async def test_aexec_stdin():
     r = await _sb().aexec("import sys\nprint(sys.stdin.read())", stdin="async-in")
     assert r.error is None
     assert r.stdout == "async-in\n"
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_script_exit(isolation):
+    from sandtrap import current_sys, sandbox
+
+    policy = Policy(allow_exit=True)
+    policy.fn(current_sys)
+    with sandbox(policy, isolation=isolation) as sb:
+        for arg, code, stderr in [("", 0, ""), ("7", 7, ""), ("'usage'", 1, "usage\n")]:
+            result = sb.exec(
+                f"""from sys import exit
+assert current_sys() is sys
+try:
+    exit({arg})
+except Exception:
+    print('caught')
+finally:
+    print('cleanup')
+print('unreachable')
+""",
+                argv=["script.py"],
+            )
+            assert result.error is None
+            assert result.exit_code == code
+            assert result.stdout == "cleanup\n"
+            assert result.stderr == stderr
+        ordinary = sb.exec("assert current_sys() is None")
+        assert ordinary.error is None
+        assert ordinary.exit_code is None
+    assert current_sys() is None
+
+
+@pytest.mark.asyncio
+async def test_async_script_exit():
+    sb = Sandbox(Policy(allow_exit=True))
+    result = await sb.aexec("sys.exit(4)\nprint('unreachable')", argv=[])
+    assert result.error is None
+    assert result.exit_code == 4
+    assert not result.stdout

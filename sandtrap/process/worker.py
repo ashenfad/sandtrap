@@ -486,6 +486,7 @@ def worker_main(
                         dropped=(*result.dropped, *dropped),
                         rendered_prints=result.rendered_prints,
                         print_count=result.print_count,
+                        exit_code=result.exit_code,
                         spooled=spooled,
                     )
                 )

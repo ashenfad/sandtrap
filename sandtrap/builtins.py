@@ -464,11 +464,39 @@ class SandboxSys:
         self.argv = argv
 
 
+class _ScriptExit(BaseException):
+    """Unwind one execution without raising a real SystemExit."""
+
+
+class _ScriptSys(SandboxSys):
+    def exit(self, status: Any = None, /) -> None:
+        if status is None:
+            status = 0
+        elif isinstance(status, int):
+            status = int.__int__(status)
+        else:
+            self.stderr.write(str(status) + "\n")
+            status = 1
+        raise _ScriptExit(status)
+
+
+_current_sys: contextvars.ContextVar[SandboxSys | None] = contextvars.ContextVar(
+    "sandtrap_current_sys", default=None
+)
+
+
+def current_sys() -> SandboxSys | None:
+    """Synthetic sys for host helpers called by the active execution, if any."""
+    return _current_sys.get()
+
+
 def make_sandbox_sys(
     stdin: Any,
     argv: "list[str] | None",
     stdout_buf: "StringIO | TailBuffer",
     stderr_buf: "StringIO | TailBuffer | None" = None,
+    *,
+    allow_exit: bool = False,
 ) -> SandboxSys:
     """Build the synthetic ``sys`` for one execution. ``stdin`` may be a
     ``str`` (wrapped in a StringIO), a text stream, or ``None`` (empty).
@@ -481,7 +509,8 @@ def make_sandbox_sys(
     else:
         stdin_stream = stdin
     writer = _SandboxWriter(stdout_buf)
-    return SandboxSys(
+    sys_type = _ScriptSys if allow_exit else SandboxSys
+    return sys_type(
         stdin=stdin_stream,
         stdout=writer,
         stderr=_SandboxWriter(stderr_buf) if stderr_buf is not None else writer,
