@@ -129,6 +129,15 @@ Non-`IsolatedFS` filesystems are **bridged over the RPC channel**: the parent ke
 
 A plain binary read (`open(path, "rb")`) is a lazy stream: nothing is fetched at `open`, and the reader's own seeks decide which byte ranges cross the channel, in 64 KiB blocks, so seeking to the end of a large file and reading a little costs one small round-trip rather than the file. Because nothing is snapshotted, a file the parent rewrites while a worker holds it open is seen half-and-half, as it would be through a real file descriptor. Text reads and every write, append and update mode are whole-blob buffered: they fetch the content once at `open`, keep seeks and iteration local, and push the whole file back on `flush`/`close`, which is what the protocol's whole-file `write` can express.
 
+The worker settles unclosed writable buffers before returning a result, even
+when a traceback or reference cycle still holds them. A later garbage
+collection cannot overwrite a parent edit made after the result. A successful
+write, removal or move through the same bridge also supersedes older implicit
+saves at that path. An explicit `flush()` or `close()` still requests a save.
+Use a context manager to see a write failure at the point of the save.
+Coordinate concurrent changes separately if the parent or another worker
+also writes to the same file during execution.
+
 When using a non-`IsolatedFS` filesystem, no kernel-level filesystem restriction is applied (there's no host path to restrict). Seccomp and network isolation still apply.
 
 ### No filesystem

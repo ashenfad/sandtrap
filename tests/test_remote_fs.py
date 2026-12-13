@@ -287,3 +287,75 @@ def test_a_read_only_filesystem_still_serves_a_lazy_binary_read():
     assert r.namespace["head"] == payload[:16]
     assert len(fs.reads) == 1 and fs.reads[0][2] <= 64 * 1024
     assert isinstance(refused.error, PermissionError)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_late_worker_collection_cannot_overwrite_parent_repair(fs, fail):
+    import gc
+
+    policy = Policy(timeout=15.0)
+    policy.fn(gc.collect, name="collect")
+    with sandbox(policy, isolation="process", filesystem=fs) as worker:
+        # Keep the unclosed buffer alive past the execution even on a worker
+        # that immediately releases its traceback and result namespace.
+        result = worker.exec(
+            "f = open('/out', 'w')\n"
+            "f.write('old')\n"
+            "cycle = [f]\n"
+            "cycle.append(cycle)\n"
+            "del f, cycle\n" + ("raise ValueError('failed')" if fail else ""),
+            keep=(),
+        )
+        if fail:
+            assert isinstance(result.error, ValueError)
+        else:
+            assert result.error is None
+        assert fs.read("/out") == b"old"
+        fs.write("/out", b"repaired")
+        assert worker.exec("collect()").error is None
+        assert fs.read("/out") == b"repaired"
+
+
+def test_worker_implicit_save_skips_replaced_deleted_and_moved_paths(fs, sb):
+    fs.write("/gone", b"seed")
+    fs.write("/move", b"seed")
+    result = sb.exec("""
+import os
+old = open('result', 'wb')
+old.write(b'old')
+gone = open('/gone', 'w')
+gone.write('stale')
+moved = open('/move', 'w')
+moved.write('stale')
+with open('/result', 'wb') as out:
+    out.write(b'new')
+os.remove('/gone')
+os.rename('/move', '/moved')
+del old, gone, moved
+""")
+    assert result.error is None, result.error
+    assert fs.read("/result") == b"new"
+    assert not fs.exists("/gone")
+    assert not fs.exists("/move")
+    assert fs.read("/moved") == b"seed"
+
+
+def test_worker_explicit_close_wins_and_flush_resets_the_watch(fs, sb):
+    result = sb.exec("""
+import os
+os.mkdir('/d')
+f = open('out', 'w')
+f.write('first')
+with open('/out', 'w') as other:
+    other.write('second')
+f.close()
+g = open('log', 'w')
+g.write('before')
+g.flush()
+os.chdir('/d')
+g.write('after')
+""")
+    assert result.error is None, result.error
+    assert fs.read("/out") == b"first"
+    assert fs.read("/log") == b"beforeafter"
+    assert not fs.exists("/d/log")
