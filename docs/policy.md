@@ -17,6 +17,19 @@ policy = Policy(
 )
 ```
 
+### Script exit status
+
+Passing `argv` or `stdin` to an execution provides a synthetic `sys` with
+`argv`, `stdin`, `stdout`, and `stderr`. Host helpers can call
+`sandtrap.current_sys()` to obtain this object, or `None` when unavailable.
+
+With `Policy(allow_exit=True)`, the synthetic module also exposes
+`sys.exit()`. It unwinds the script through context managers and finally
+blocks. The worker remains available for the next call. An explicit exit
+sets `result.exit_code` to the integer passed, zero if omitted or `None`,
+or one for other values, whose text goes to captured stderr. The exit
+itself leaves `result.error` unset. Ordinary calls have `exit_code=None`.
+
 ### max_stdout and stdout_keep
 
 `max_stdout` caps how much of stdout and of stderr an execution captures. Past it, `stdout_keep="tail"` (the default) keeps the most recent `max_stdout` characters after a `... [earlier output truncated]` marker. `stdout_keep="ends"` keeps the first half and the last half, with a marker counting what was left out between them:

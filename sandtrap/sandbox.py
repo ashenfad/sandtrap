@@ -21,8 +21,10 @@ from typing import Any, Literal
 from . import lost_writes
 from .builtins import (
     TailBuffer,
+    _current_sys,
     _FrozenBuiltins,
     _make_gated_type,
+    _ScriptExit,
     install_print,
     install_stderr,
     install_stdout,
@@ -438,6 +440,8 @@ class ExecResult:
     """With ``render_prints``: how many prints the execution made,
     rendered or not, so a caller can say how many it was not shown.
     ``0`` otherwise."""
+    exit_code: int | None = None
+    """Status requested by synthetic sys.exit, or None for ordinary execution."""
 
 
 class Sandbox:
@@ -773,6 +777,8 @@ class Sandbox:
         """Set up memory limits, network denial, filesystem interception,
         print/stdout/stderr redirection, and the clock host calls pause."""
         if gates is not None:
+            token = _current_sys.set(gates.get("__st_sys__"))
+            stack.callback(_current_sys.reset, token)
             token = current_clock.set(gates["__st_host_clock__"])
             stack.callback(current_clock.reset, token)
             token = current_stop_check.set(gates["__st_stop_check__"])
@@ -890,7 +896,9 @@ class Sandbox:
         stdout_buf = self._make_stdout_buf()
         stderr_buf = self._make_stdout_buf()
         sandbox_sys = (
-            make_sandbox_sys(stdin, argv, stdout_buf, stderr_buf)
+            make_sandbox_sys(
+                stdin, argv, stdout_buf, stderr_buf, allow_exit=self.policy.allow_exit
+            )
             if (stdin is not None or argv is not None)
             else None
         )
@@ -904,6 +912,7 @@ class Sandbox:
             _sandbox_sys=sandbox_sys,
             _timeout=timeout,
         )
+        gates["__st_sys__"] = sandbox_sys
         prints_list = [] if self.snapshot_prints else None
         renderer = (
             PrintRenderer(self.render_prints)
@@ -946,6 +955,7 @@ class Sandbox:
         prints_list: list[tuple[Any, ...]] | None,
         filename: str,
         error: BaseException | None,
+        exit_code: int | None = None,
         extra_locals: dict[str, Any] | None = None,
         keep: "frozenset[str] | None" = None,
         home: str | None = None,
@@ -1006,6 +1016,7 @@ class Sandbox:
             stdout=stdout_buf.getvalue(),
             stderr=stderr_buf.getvalue(),
             error=error,
+            exit_code=exit_code,
             ticks=ticks,
             prints=prints,
             dropped=dropped,
@@ -1126,6 +1137,7 @@ class Sandbox:
         home = ns.get("__name__")
 
         error = None
+        exit_code = None
         with lost_writes.collecting() as lost, ExitStack() as stack:
             self._enter_sandbox_context(
                 stack,
@@ -1137,6 +1149,8 @@ class Sandbox:
             )
             try:
                 exec(code, ns)  # noqa: S102
+            except _ScriptExit as e:
+                exit_code = e.args[0]
             except BaseException as e:
                 if isinstance(e, KeyboardInterrupt):
                     raise  # Real Ctrl-C from host
@@ -1155,6 +1169,7 @@ class Sandbox:
                 prints_list,
                 filename,
                 error,
+                exit_code=exit_code,
                 keep=keep,
                 home=home,
                 renderer=renderer,
@@ -1312,6 +1327,7 @@ class Sandbox:
         error = None
         result_locals: dict[str, Any] = {}
         budget = self.policy.timeout if timeout is None else timeout
+        exit_code = None
         with lost_writes.collecting() as lost, ExitStack() as stack:
             self._enter_sandbox_context(
                 stack,
@@ -1331,6 +1347,9 @@ class Sandbox:
                     result_locals = {}
             except asyncio.TimeoutError:
                 error = StTimeout(f"Execution exceeded {budget}s timeout")
+            except _ScriptExit as e:
+                exit_code = e.args[0]
+                result_locals = ns.get("__st_local_capture__", {})
             except BaseException as e:
                 if isinstance(e, KeyboardInterrupt):
                     raise  # Real Ctrl-C from host
@@ -1354,6 +1373,7 @@ class Sandbox:
                 prints_list,
                 filename,
                 error,
+                exit_code=exit_code,
                 extra_locals=result_locals,
                 keep=keep,
                 home=home,

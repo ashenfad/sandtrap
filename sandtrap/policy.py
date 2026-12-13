@@ -504,6 +504,7 @@ class Policy:
         max_stdout: int | None = None,
         stdout_keep: str = "tail",
         allow_network: bool = False,
+        allow_exit: bool = False,
         tick_limit: int | None = None,
         module_root: str = "/",
     ) -> None:
@@ -517,6 +518,7 @@ class Policy:
 
         # Global flags
         self.allow_network = allow_network
+        self.allow_exit = allow_exit
 
         # Resource limits
         self.timeout = timeout

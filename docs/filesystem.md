@@ -150,6 +150,44 @@ result = sandbox.exec("from mylib import core")
 # core.value == 42
 ```
 
+## Temporary files and directories
+
+Register the virtual helpers explicitly. They use only the active sandbox
+filesystem and raise an error if none is active.
+
+```python
+from sandtrap import Policy, VirtualFS, sandbox
+from sandtrap.fs import tempfile
+
+policy = Policy()
+policy.module(tempfile, name="tempfile", include=(
+    "gettempdir", "mkdtemp", "TemporaryDirectory", "NamedTemporaryFile",
+))
+with sandbox(policy, filesystem=VirtualFS({})) as sb:
+    result = sb.exec("""
+import tempfile
+with tempfile.TemporaryDirectory() as work:
+    with tempfile.NamedTemporaryFile(dir=work, mode="w+") as f:
+        f.write("sample")
+        f.flush()
+        with open(f.name) as src:
+            print(src.read())
+""")
+    assert result.stdout == "sample\n"
+```
+
+The default directory is virtual `/tmp`, created on demand. Use `dir=` to
+choose an existing writable directory. Paths are text and the prefix and
+suffix must be simple name fragments. Cleanup skips symlink targets.
+`mkdtemp()` leaves cleanup to its caller.
+
+Use a context manager or call `cleanup()` on a directory and `close()` on a
+file during the execution. There is no garbage-collection cleanup. Named
+files support binary and text write modes with optional `+`, buffer their
+contents in memory, and publish changes on flush and close. Use
+`delete=False` to keep the result. Custom buffering and file descriptors
+are unavailable.
+
 ## Real filesystem (IsolatedFS)
 
 Use `IsolatedFS` to map all paths to a real directory on disk:
