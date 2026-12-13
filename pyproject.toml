@@ -1,6 +1,6 @@
 [project]
 name = "sandtrap"
-version = "0.5.8"
+version = "0.6.0"
 description = "Local Python sandbox using AST rewriting, with optional subprocess isolation and kernel-level enforcement."
 readme = "README.md"
 license = "MIT"
@@ -29,7 +29,7 @@ dependencies = [
     # in-process execution fail for a write it lost. Earlier 0.2.x discard
     # it silently. 0.3 only moves a VirtualFS's cwd out of its state, which
     # sandtrap never reads.
-    "monkeyfs>=0.2.8,<0.4.0",
+    "monkeyfs>=0.3.1,<0.4.0",
 ]
 
 [project.urls]

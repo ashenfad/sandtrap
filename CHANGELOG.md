@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.6.0 - 2026-12-12
 
 ### Added
 
@@ -13,6 +13,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Policy(allow_exit=True)` enables synthetic `sys.exit` and reports the
   status on `ExecResult.exit_code`. Host helpers can obtain the synthetic
   module with `sandtrap.current_sys()`.
+- Source-backed workspace modules expose a read-only virtual `__file__`.
+
+### Fixed
+
+- Process workers settle pending file saves before returning. A later garbage
+  collection can no longer overwrite a repair made after the call.
+- Restored modules that exit during import return their script exit status
+  in both synchronous and asynchronous execution.
+
+### Changed
+
+- Require MonkeyFS 0.3.1 for protection against delayed local file writes.
+  Hosts upgrading from 0.2 that need a persistent working directory should
+  pass `persist_cwd=True` to `VirtualFS`.
 
 ## 0.5.8 - 2026-12-06
 
