@@ -210,3 +210,25 @@ async def test_async_script_exit():
     assert result.error is None
     assert result.exit_code == 4
     assert not result.stdout
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("isolation", ["none", "process"])
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_script_exit_in_restored_module(isolation, asynchronous):
+    from sandtrap import sandbox
+    from sandtrap.sandbox import ModuleRef
+
+    fs = VirtualFS({})
+    fs.write("/helper.py", b"import sys\nprint('restoring')\nsys.exit(7)\n")
+    with sandbox(Policy(allow_exit=True), isolation=isolation, filesystem=fs) as sb:
+        kwargs = {"namespace": {"helper": ModuleRef("helper")}, "keep": ()}
+        source = "print('unreachable')"
+        if asynchronous:
+            result = await sb.aexec(source, stdin="", **kwargs)
+        else:
+            result = sb.exec(source, argv=["app.py"], **kwargs)
+        assert result.error is None
+        assert result.exit_code == 7
+        assert result.stdout == "restoring\n"
+        assert sb.exec("print('next')").stdout == "next\n"

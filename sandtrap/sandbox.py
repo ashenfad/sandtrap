@@ -931,7 +931,6 @@ class Sandbox:
             modules=modules,
             renderer=renderer,
         )
-        self._resolve_module_refs(ns, gates)
 
         return (
             code,
@@ -1148,6 +1147,8 @@ class Sandbox:
                 gates=gates,
             )
             try:
+                # Restoring an import runs module code, including sys.exit().
+                self._resolve_module_refs(ns, gates)
                 exec(code, ns)  # noqa: S102
             except _ScriptExit as e:
                 exit_code = e.args[0]
@@ -1338,6 +1339,8 @@ class Sandbox:
                 gates=gates,
             )
             try:
+                # Restoring an import runs module code, including sys.exit().
+                self._resolve_module_refs(ns, gates)
                 exec(code, ns)  # noqa: S102
                 coro = ns["__st_aexec__"]()
                 result_locals = await _within_timeout(
