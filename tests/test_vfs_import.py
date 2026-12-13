@@ -719,6 +719,38 @@ def _make_rooted_pkg():
     return sandbox, fs
 
 
+def test_vfs_file_is_the_loaded_virtual_path():
+    sandbox, fs = _make_rooted_pkg()
+    fs.write("/workspace/helpers/bar.py", b"__file__ = 'rebound'")
+    result = sandbox.exec("""\
+from helpers import foo, bar
+import helpers
+paths = helpers.__file__, foo.__file__, getattr(bar, '__file__')
+""")
+    assert result.error is None
+    assert result.namespace["paths"] == (
+        "/workspace/helpers/__init__.py",
+        "/workspace/helpers/foo.py",
+        "/workspace/helpers/bar.py",
+    )
+
+
+@pytest.mark.parametrize(
+    "statement, error",
+    [
+        ("helpers.__file__ = 'other'", AttributeError),
+        ("del helpers.__file__", AttributeError),
+        ("helpers.__path__", AttributeError),
+        ("helpers.__spec__", AttributeError),
+        ("from helpers import __file__", ImportError),
+    ],
+)
+def test_vfs_file_only_grants_attribute_reads(statement, error):
+    sandbox, _ = _make_rooted_pkg()
+    result = sandbox.exec("import helpers\n" + statement)
+    assert isinstance(result.error, error)
+
+
 def test_module_root_relative_import():
     """Relative imports resolve root-relative. The caller's __file__ is
     root-ABSOLUTE (/workspace/helpers/bar.py) because that's the path
@@ -885,6 +917,26 @@ def _vfs_sandbox(isolation, files, policy=None):
 
 
 ISOLATIONS = ("none", "process", "kernel")
+
+
+@pytest.mark.parametrize("isolation", ISOLATIONS)
+def test_vfs_file_requires_a_source_module(isolation):
+    import pathlib
+
+    policy = Policy(timeout=30.0)
+    policy.module(pathlib)
+    files = {"/vendor/postage.py": "__name__ = 'pathlib'"}
+    with _vfs_sandbox(isolation, files, policy) as sb:
+        result = sb.exec("""\
+from vendor import postage
+import vendor, pathlib
+from pathlib import Path
+path = str(Path(postage.__file__).resolve())
+hidden = [hasattr(m, '__file__') for m in (vendor, pathlib)]
+""")
+    assert result.error is None, f"unexpected error: {result.error}"
+    assert result.namespace["path"] == "/vendor/postage.py"
+    assert result.namespace["hidden"] == [False, False]
 
 
 @pytest.mark.parametrize("isolation", ISOLATIONS)

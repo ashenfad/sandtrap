@@ -92,6 +92,12 @@ result = double(5)
 assert result.namespace["result"] == 10
 ```
 
+For a module loaded from VFS source, `helpers.__file__` reads the original
+virtual path, including any configured module root. A package reports the
+path to its `__init__.py`. This read-only attribute grant does not cover
+host modules or directories without an initializer. The import form
+`from helpers import __file__` remains blocked.
+
 A VFS module's execution namespace is its `__dict__`, so it behaves like any
 imported Python module: setting an attribute on it changes what its own code
 reads, and `unittest.mock.patch.object` on one of its functions is what the

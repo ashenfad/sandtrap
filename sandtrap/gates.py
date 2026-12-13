@@ -336,12 +336,27 @@ class _VFSLoader:
         self._filesystem = filesystem
         self._gates = gates
         self._cache: dict[str, Any] = {}
+        # Only source-backed modules have a path. Keep the loader's
+        # original string separate from the module's mutable globals.
+        self._source_paths: dict[types.ModuleType, str] = {}
         self._print_fn: Any = None
         self._help_fn: Any = None
         self._input_fn: Any = None
         # Import-resolution base (Policy.module_root): "" for the fs
         # root so f"{self._root}/mod.py" composes to "/mod.py".
         self._root = "" if root == "/" else root.rstrip("/")
+
+    def source_path(self, obj: Any) -> str | None:
+        # Exact modules compare by identity. Never hash a user object
+        # or consult a module's __getattr__ to establish provenance.
+        if type(obj) is types.ModuleType:
+            return self._source_paths.get(obj)
+        return None
+
+    def _discard(self, name: str) -> None:
+        mod = self._cache.pop(name, None)
+        if mod is not None:
+            self._source_paths.pop(mod, None)
 
     def _compile_and_exec(self, mod: Any, source: str, module_name: str) -> None:
         """Parse, rewrite, compile, and execute VFS source into a module.
@@ -479,15 +494,16 @@ class _VFSLoader:
         if is_package:
             mod.__path__ = [base]
         self._cache[module_name] = mod
+        self._source_paths[mod] = path
 
         try:
             self._compile_and_exec(mod, source, module_name)
         except BaseException:
-            self._cache.pop(module_name, None)
+            self._discard(module_name)
             if is_package:
                 inside = module_name + "."
                 for name in [n for n in self._cache if n.startswith(inside)]:
-                    del self._cache[name]
+                    self._discard(name)
             raise
 
         if parent is not None:
@@ -681,6 +697,10 @@ def make_gates(
             raise AttributeError(
                 f"module '{obj.__name__}' has no attribute '{attr}'{loc}"
             )
+        if type(attr) is str and attr == "__file__":
+            path = vfs.source_path(obj)
+            if type(path) is str:
+                return path
         # The name is judged before anything runs: a member the policy
         # refuses never runs its getter, with grants or without.
         reg = policy._find_registration_for(obj)
