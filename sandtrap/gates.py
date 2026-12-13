@@ -332,6 +332,7 @@ class _VFSLoader:
         filesystem: Any,
         gates: dict[str, Any],
         root: str = "/",
+        extra_roots: tuple[str, ...] = (),
     ) -> None:
         self._filesystem = filesystem
         self._gates = gates
@@ -346,6 +347,27 @@ class _VFSLoader:
         # root so f"{self._root}/mod.py" composes to "/mod.py".
         self._root = "" if root == "/" else root.rstrip("/")
 
+        self._roots = (self._root, *(p.rstrip("/") for p in extra_roots))
+        self._bindings: dict[str, str] = {}
+
+    def _origin(self, name: str) -> str:
+        """Anchor imports to the selected top-level package until it unloads."""
+        if len(self._roots) == 1:
+            return self._root
+        top = name.partition(".")[0]
+        if top in self._bindings:
+            return self._bindings[top]
+        namespace = None
+        for root in self._roots:
+            stem = root + "/" + top
+            if self._filesystem.exists(
+                stem + "/__init__.py"
+            ) or self._filesystem.exists(stem + ".py"):
+                return root
+            if namespace is None and self._filesystem.isdir(stem):
+                namespace = root
+        return self._root if namespace is None else namespace
+
     def source_path(self, obj: Any) -> str | None:
         # Exact modules compare by identity. Never hash a user object
         # or consult a module's __getattr__ to establish provenance.
@@ -354,6 +376,7 @@ class _VFSLoader:
         return None
 
     def _discard(self, name: str) -> None:
+        self._bindings.pop(name, None)
         mod = self._cache.pop(name, None)
         if mod is not None:
             self._source_paths.pop(mod, None)
@@ -474,7 +497,8 @@ class _VFSLoader:
 
         # Look under the module root (Policy.module_root, default the fs
         # root), dots → path separators.
-        base = self._root + "/" + module_name.replace(".", "/")
+        root = self._origin(module_name)
+        base = root + "/" + module_name.replace(".", "/")
         path, is_package = base + "/__init__.py", True
         if not self._filesystem.exists(path):
             path, is_package = base + ".py", False
@@ -493,6 +517,8 @@ class _VFSLoader:
         mod.__file__ = path
         if is_package:
             mod.__path__ = [base]
+        if not parent_name:
+            self._bindings[module_name] = root
         self._cache[module_name] = mod
         self._source_paths[mod] = path
 
@@ -525,7 +551,10 @@ class _VFSLoader:
             return pkg
         grand_name, _, leaf_name = package_name.rpartition(".")
         grand = self._package(grand_name) if grand_name else None
-        base = self._root + "/" + package_name.replace(".", "/")
+        root = self._origin(package_name)
+        if not grand_name:
+            self._bindings[package_name] = root
+        base = root + "/" + package_name.replace(".", "/")
         pkg = types.ModuleType(package_name)
         pkg.__file__ = base + "/__init__.py"
         pkg.__path__ = [base]
@@ -613,6 +642,7 @@ def make_gates(
         _filesystem,
         gates,
         root=getattr(policy, "module_root", "/"),
+        extra_roots=getattr(policy, "extra_module_roots", ()),
     )
 
     def _caller_lineno(depth: int = 2) -> int | None:
@@ -905,15 +935,22 @@ def make_gates(
 
         if _level > 0:
             # Relative import — resolve against caller's __file__
-            caller_file = sys._getframe(1 + _depth).f_globals.get("__file__", "")
+            caller = sys._getframe(1 + _depth).f_globals
+            caller_file = caller.get("__file__", "")
             base_dir = posixpath.dirname(caller_file)
             for _ in range(_level - 1):
                 base_dir = posixpath.dirname(base_dir)
             # base_dir is an absolute VFS path, but dotted module names
             # are relative to the module root — strip it before dotting
             # or resolve_module would prepend the root a second time.
-            if vfs._root and base_dir.startswith(vfs._root):
-                base_dir = base_dir[len(vfs._root) :]
+            caller_name = caller.get("__name__", "")
+            root = (
+                vfs._bindings.get(caller_name.partition(".")[0], vfs._root)
+                if type(caller_name) is str
+                else vfs._root
+            )
+            if root and (base_dir == root or base_dir.startswith(root + "/")):
+                base_dir = base_dir[len(root) :]
 
             if module_name:
                 # from .foo import bar → resolve foo relative to base_dir
