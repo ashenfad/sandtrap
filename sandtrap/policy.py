@@ -507,6 +507,7 @@ class Policy:
         allow_exit: bool = False,
         tick_limit: int | None = None,
         module_root: str = "/",
+        extra_module_roots: tuple[str, ...] = (),
     ) -> None:
         self.functions: dict[str, _FnRegistration] = {}
         self.classes: dict[str, _ClsRegistration] = {}
@@ -540,6 +541,12 @@ class Policy:
         # what the sandboxed code sees on disk. Absolute, no trailing
         # slash (except "/" itself).
         self.module_root = module_root
+        # Host-supplied VFS paths. A top-level package owns its entire subtree.
+        if isinstance(extra_module_roots, str):
+            raise TypeError("extra_module_roots must be a sequence of VFS paths")
+        self.extra_module_roots = tuple(extra_module_roots)
+        if any(not path.startswith("/") for path in self.extra_module_roots):
+            raise ValueError("extra_module_roots must be absolute VFS paths")
 
     def check_picklable(self) -> list[PolicyProblem]:
         """Every reason this policy can't reach a non-forked worker.
