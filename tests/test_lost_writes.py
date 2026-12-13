@@ -366,3 +366,12 @@ def test_an_open_file_does_not_hold_up_shutdown(isolation):
         assert result.error is None, result.error
         started = time.monotonic()
     assert time.monotonic() - started < 2.0
+
+
+def test_worker_reports_unclosed_quota_failure_before_return():
+    fs = QuotaFS({})
+    with _sandbox("process", fs) as sb:
+        result = sb.exec("f = open('/quota', 'w')\nf.write('x' * 4096)")
+        assert isinstance(result.error, StLostWrite), result.error
+        assert result.error.filename == "/quota"
+        assert sb.exec("pass").error is None

@@ -39,6 +39,7 @@ from .builtins import (
 from .clock import current_clock, wrap_host_time
 from .errors import StTimeout, StValidationError, strip_internal_frames
 from .fs import FileSystem, patch
+from .fs.remote import RemoteFS
 from .gates import CancelFlag, _ExecModule, make_gates, wrap_privileged
 from .home import HOMES, forget, new_module_name
 from .net.context import deny_network
@@ -763,6 +764,7 @@ class Sandbox:
     def _enter_sandbox_context(
         self,
         stack: ExitStack,
+        lost: lost_writes.LostWrites | None = None,
         print_fn: Any = None,
         stderr_buf: "TailBuffer | None" = None,
         stdout_buf: "TailBuffer | None" = None,
@@ -784,6 +786,8 @@ class Sandbox:
 
         if self.filesystem is not None:
             stack.enter_context(patch(self.filesystem))
+            if lost is not None and isinstance(self.filesystem, RemoteFS):
+                stack.callback(self.filesystem._finish, lost)
 
         if print_fn is not None or stdout_buf is not None or stderr_buf is not None:
             # capture routing must follow host libraries into threads
@@ -1125,6 +1129,7 @@ class Sandbox:
         with lost_writes.collecting() as lost, ExitStack() as stack:
             self._enter_sandbox_context(
                 stack,
+                lost=lost,
                 print_fn=ns["print"],
                 stderr_buf=stderr_buf,
                 stdout_buf=stdout_buf,
@@ -1310,6 +1315,7 @@ class Sandbox:
         with lost_writes.collecting() as lost, ExitStack() as stack:
             self._enter_sandbox_context(
                 stack,
+                lost=lost,
                 print_fn=ns["print"],
                 stderr_buf=stderr_buf,
                 stdout_buf=stdout_buf,

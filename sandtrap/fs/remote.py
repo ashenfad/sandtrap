@@ -24,6 +24,7 @@ import io
 import os
 import posixpath
 import sys
+import weakref
 from typing import Any
 
 from monkeyfs.virtualfile import open_file
@@ -130,6 +131,41 @@ class RemoteFS:
 
     def __init__(self, proxy: Any) -> None:
         self._proxy = proxy
+        # Weak references keep open(...).write(...) observable immediately.
+        # Keep a separate key because cyclic GC clears weakrefs before
+        # running finalizers.
+        self._pending: dict[int, tuple[str, weakref.ReferenceType]] = {}
+
+    def _absolute(self, path: str) -> str:
+        if not posixpath.isabs(path):
+            path = posixpath.join(self.getcwd(), path)
+        return "/" + posixpath.normpath(path).lstrip("/")
+
+    def _watch(self, handle: Any) -> None:
+        self._pending[id(handle)] = (handle._path, weakref.ref(handle))
+
+    def _retire(self, *paths: str) -> None:
+        """A successful mutation supersedes outstanding implicit saves."""
+        if not self._pending:
+            return
+        for path in paths:
+            path = self._absolute(path)
+            for key, (dest, _) in list(self._pending.items()):
+                if dest == path or dest.startswith(path.rstrip("/") + "/"):
+                    self._pending.pop(key, None)
+
+    def _finish(self, lost: Any) -> None:
+        """Settle even a file still held by an exception or a reference cycle."""
+        # Newest handle first. A successful push retires older buffers
+        # for the same path, just as an explicit save would.
+        for path, ref in reversed(list(self._pending.values())):
+            handle = ref()
+            if handle is not None:
+                try:
+                    handle._finish()
+                except Exception as exc:
+                    lost.offer(path, exc)
+        self._pending.clear()
 
     # -- content -----------------------------------------------------
 
@@ -147,6 +183,7 @@ class RemoteFS:
         if isinstance(data, str):
             data = data.encode()
         self._proxy._call("write", path, bytes(data))
+        self._retire(path)
 
     def open(self, path: str, mode: str = "r", **kwargs: Any) -> Any:
         binary = "b" in mode
@@ -157,6 +194,7 @@ class RemoteFS:
         kind = base.replace("+", "") or "r"
 
         if kind != "r" or plus:
+            path = self._absolute(path)
             # A written file reaches the parent only on flush or close,
             # so a parent filesystem that refuses writes refuses it
             # there — and a handle dropped without an explicit close is
@@ -205,6 +243,8 @@ class RemoteFS:
             )
         if kind == "a":
             f.seek(0, io.SEEK_END)
+        if writable:
+            self._watch(f)
         return f
 
     def _can_write(self, path: str) -> bool:
@@ -245,6 +285,7 @@ class RemoteFS:
 
     def remove(self, path: str) -> None:
         self._proxy._call("remove", path)
+        self._retire(path)
 
     def mkdir(self, path: str, parents: bool = False, exist_ok: bool = False) -> None:
         self._proxy._call("mkdir", path, parents=parents, exist_ok=exist_ok)
@@ -254,6 +295,7 @@ class RemoteFS:
 
     def rename(self, src: str, dst: str) -> None:
         self._proxy._call("rename", src, dst)
+        self._retire(src, dst)
 
     def getcwd(self) -> str:
         return self._proxy._call("getcwd")
@@ -288,21 +330,26 @@ class RemoteFS:
 
     def link(self, src: str, dst: str) -> None:
         self._proxy._call("link", src, dst)
+        self._retire(dst)
 
     def symlink(self, src: str, dst: str) -> None:
         self._proxy._call("symlink", src, dst)
+        self._retire(dst)
 
     def rmdir(self, path: str) -> None:
         self._proxy._call("rmdir", path)
+        self._retire(path)
 
     def replace(self, src: str, dst: str) -> None:
         self._proxy._call("replace", src, dst)
+        self._retire(src, dst)
 
     def access(self, path: str, mode: int) -> bool:
         return self._proxy._call("access", path, mode)
 
     def truncate(self, path: str, length: int) -> None:
         self._proxy._call("truncate", path, length)
+        self._retire(path)
 
     def utime(self, path: str, times: Any = None) -> None:
         self._proxy._call("utime", path, times)
@@ -375,11 +422,24 @@ class _PushOnClose:
         super().flush()  # type: ignore[misc]
         if self._writable and not self.closed:  # type: ignore[attr-defined]
             self._save()
+            self._fs._watch(self)
 
     def close(self) -> None:  # type: ignore[override]
         if not self.closed and self._writable:  # type: ignore[attr-defined]
             self._save()
         super().close()  # type: ignore[misc]
+
+    def _finish(self) -> None:
+        """Only a current, previously unreported buffer may save implicitly."""
+        try:
+            if (
+                getattr(self, "_writable", False)
+                and self._fs._pending.pop(id(self), None) is not None
+                and not getattr(self, "_save_raised", False)
+            ):
+                self._push()
+        finally:
+            super().close()  # type: ignore[misc]
 
     def __del__(
         self,
@@ -400,16 +460,11 @@ class _PushOnClose:
         if self.closed:  # type: ignore[attr-defined]
             return
         try:
-            if getattr(self, "_writable", False) and not getattr(
-                self, "_save_raised", False
-            ):
-                self._push()
+            self._finish()
         except Exception as e:
             if _is_finalizing() or isinstance(e, _channel_closed):
                 return
             raise lost_write_error(self._path, e) from e
-        finally:
-            super().close()  # type: ignore[misc]
 
     def __reduce__(self):
         """Bound to the worker's RPC connection — can't cross the
@@ -476,9 +531,7 @@ class _RemoteTextFile(_PushOnClose, io.StringIO):
         self._errors = errors
 
     def _push(self) -> None:
-        self._fs._proxy._call(
-            "write", self._path, self.getvalue().encode(self._encoding, self._errors)
-        )
+        self._fs.write(self._path, self.getvalue().encode(self._encoding, self._errors))
 
     def read(self, *args: Any) -> str:  # type: ignore[override]
         self._guard_read()
