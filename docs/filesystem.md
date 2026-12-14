@@ -167,6 +167,36 @@ result = sandbox.exec("from mylib import core")
 # core.value == 42
 ```
 
+## Copying files
+
+Grant the virtual `shutil` subset explicitly to copy file contents within
+the active sandbox filesystem. Both functions require an active filesystem
+and accept text paths or path objects returning text.
+
+```python
+from sandtrap import Policy, VirtualFS, sandbox
+from sandtrap.fs import shutil
+
+policy = Policy()
+policy.module(shutil, name="shutil", include=("copyfile", "copy", "SameFileError"))
+fs = VirtualFS({})
+fs.write("/events.json", b"[]")
+fs.mkdir("/backup")
+with sandbox(policy, filesystem=fs) as sb:
+    result = sb.exec("""
+import shutil
+shutil.copy("/events.json", "/backup")
+shutil.copyfile("/events.json", "/events.bak")
+""")
+```
+
+`copyfile` takes a destination filename. `copy` also accepts an existing
+directory and uses the source basename there. Both return the destination
+path and copy bytes only, without permissions or timestamps. The helpers
+read the whole source into memory and delegate path resolution to the
+filesystem. They do not support `follow_symlinks=False`, `copy2`, or tree
+operations.
+
 ## Temporary files and directories
 
 Register the virtual helpers explicitly. They use only the active sandbox
