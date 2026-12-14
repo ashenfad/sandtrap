@@ -48,3 +48,21 @@ def test_lower_package_cannot_supply_a_missing_child():
 def test_extra_roots_require_absolute_paths():
     with pytest.raises(ValueError):
         Policy(extra_module_roots=("subdir",))
+
+
+def test_failed_package_does_not_fall_through_or_stick():
+    sb, fs = make()
+    fs.write("/project/shared/kit/__init__.py", b"raise ValueError('broken')")
+    fs.write("/deps/kit/__init__.py", b"value = 42")
+    assert sb.exec("import kit").error
+    fs.remove("/project/shared/kit/__init__.py")
+    assert sb.exec("from kit import value").namespace["value"] == 42
+
+
+def test_regular_package_precedes_bare_directory():
+    sb, fs = make()
+    fs.write("/project/lib/local.py", b"x=0")
+    fs.write("/deps/lib/__init__.py", b"from .data import x")
+    fs.write("/deps/lib/data.py", b"x=1")
+    assert sb.exec("from lib import x").namespace["x"] == 1
+    assert sb.exec("import lib.local").error
