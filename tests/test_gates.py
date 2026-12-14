@@ -133,6 +133,66 @@ x = o._secret
     assert isinstance(result.error, AttributeError)
 
 
+def test_sandbox_private_methods():
+    sb, fs = _make_gates_sandbox()
+    fs.write(
+        "/calendar_service.py",
+        b"""
+class CalendarService:
+    def save(self):
+        return self._save()
+    def _save(self):
+        return self._encode(self.value)
+    @staticmethod
+    def _encode(value):
+        return str(value)
+    @classmethod
+    def _new(cls):
+        return cls()
+""",
+    )
+    result = sb.exec("""
+from calendar_service import CalendarService
+class Local(CalendarService):
+    def _value(self):
+        return 42
+service = Local._new()
+service.value = getattr(service, "_value")()
+assert service.save() == "42"
+assert CalendarService._save(service) == "42"
+""")
+    assert result.error is None
+
+
+def test_private_methods_require_sandbox_functions(sandbox):
+    class Host:
+        __module__ = "__sandtrap_1__"
+
+        def _save(self):
+            return "secret"
+
+        @property
+        def _token(self):
+            raise AssertionError("must not run a host getter")
+
+    result = sandbox.exec(
+        """
+class Local(Host):
+    @property
+    def _property(self):
+        raise AssertionError("must not run a getter")
+    def __hidden__(self):
+        return 1
+obj = Local()
+for name in ("_save", "_token", "_property", "__hidden__"):
+    assert not hasattr(obj, name)
+assert not hasattr(Host, "_save")
+""",
+        namespace={"Host": Host},
+    )
+    assert result.error is None
+
+
 def test_blocked_unsafe_dunder(sandbox):
     """Accessing __code__ is blocked by default policy."""
     result = sandbox.exec("""\
