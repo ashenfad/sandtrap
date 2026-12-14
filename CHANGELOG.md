@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Sandbox classes can call single-underscore helper methods defined in the same execution or its workspace modules.
+- Opt-in `sandtrap.fs.shutil` provides contents-only `copyfile` and `copy` on the active sandbox filesystem.
 
 ## 0.7.0 - 2026-12-13
 
