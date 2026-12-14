@@ -10,6 +10,7 @@ import string as _string_mod
 import sys
 import time
 import types
+import weakref
 from collections.abc import Mapping
 from contextlib import ExitStack
 from typing import Any
@@ -711,6 +712,22 @@ def make_gates(
             value = wrap_host_time(value)
         return value
 
+    # Main code and workspace modules share these gates. Keep identities
+    # across context wrapping, without keeping the functions alive.
+    private_functions: weakref.WeakSet[types.FunctionType] = weakref.WeakSet()
+
+    def _sandbox_method(obj: Any, attr: str) -> Any:
+        # Look only in class dictionaries. A normal getattr after checking
+        # the function could invoke a host hook or return private instance
+        # data shadowing that method. Bind the checked function directly.
+        cls = obj if issubclass(type(obj), type) else type(obj)
+        member = _type_attr(cls, attr)
+        kind = type(member)
+        fn = member.__func__ if kind is staticmethod or kind is classmethod else member
+        if type(fn) is types.FunctionType and fn in private_functions:
+            return member.__get__(None if cls is obj else obj, cls)
+        return _MISSING
+
     def __st_getattr__(obj: Any, attr: str) -> Any:
         if isinstance(obj, _ExecModule):
             # The module's surface is exactly the mapping the embedder
@@ -736,6 +753,15 @@ def make_gates(
         reg = policy._find_registration_for(obj)
         allowed, check_value = policy._member_allowed(reg, obj, attr)
         if not allowed:
+            if (
+                reg is None
+                and type(attr) is str
+                and attr.startswith("_")
+                and not attr.startswith("__")
+            ):
+                method = _sandbox_method(obj, attr)
+                if method is not _MISSING:
+                    return method
             lineno = _caller_lineno()
             loc = f" (line {lineno})" if lineno else ""
             raise AttributeError(
@@ -1189,6 +1215,17 @@ def make_gates(
             raise StTimeout(f"Execution exceeded {timeout}s timeout")
 
     def __st_capture_context__(fn: Any) -> Any:
+        wrapped = _capture_context(fn)
+        if (
+            type(fn) is types.FunctionType
+            and fn.__name__.startswith("_")
+            and not fn.__name__.startswith("__")
+            and fn.__globals__.get("__st_getattr__") is __st_getattr__
+        ):
+            private_functions.add(wrapped)
+        return wrapped
+
+    def _capture_context(fn: Any) -> Any:
         """Wrap a callable to restore sandbox ContextVars when called outside exec.
 
         Used in raw mode to ensure that callbacks (NiceGUI on_click, on_change,

@@ -249,6 +249,12 @@ so nothing needs to serialize — at the cost of the deadlock hazard described i
 
 Defaults: `include="*"` (everything), `exclude="_*"` (private attributes hidden).
 
+On unregistered objects, sandbox code can call single-underscore methods
+such as `self._save()` defined in the same execution or its workspace
+modules. This includes static and class methods. The gate binds the
+function directly from the class, leaving private data, properties, and
+host methods blocked. Private writes and deletions remain blocked.
+
 `__name__`, `__qualname__`, `__module__`, and `__doc__` are exempt from both:
 they name the registered class or module itself rather than selecting a member
 of it, so `Widget.__name__` reads even under `include=("ping",)`. The exemption
