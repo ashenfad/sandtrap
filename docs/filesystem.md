@@ -130,6 +130,23 @@ namespace and only as data (an exact `str`, or for `__all__` a list of them,
 copied). So `from pkg import __version__` in `pkg/cli.py` works as it does
 outside the sandbox.
 
+### Additional source roots
+
+Hosts can search more than one VFS directory for imports.
+
+```python
+policy = Policy(module_root="/work", extra_module_roots=("/work/shared", "/deps"))
+```
+
+Granted modules take precedence. The loader then tries the primary root
+and each additional absolute VFS path in order. An ordinary module or
+package wins over a bare directory. If only bare directories exist, the
+first one wins. All children of a top-level package come from that same
+root. An import error in a package propagates to the caller. A lower
+priority copy cannot silently replace it or supply missing children.
+The default is an empty tuple. This option leaves file permissions,
+the working directory and the host interpreter's search path unchanged.
+
 ### Relative imports
 
 VFS modules support relative imports:
