@@ -1,6 +1,6 @@
 [project]
 name = "sandtrap"
-version = "0.6.0"
+version = "0.7.0"
 description = "Local Python sandbox using AST rewriting, with optional subprocess isolation and kernel-level enforcement."
 readme = "README.md"
 license = "MIT"
