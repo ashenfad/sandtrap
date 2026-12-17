@@ -17,6 +17,9 @@ from sandtrap.clock import current_clock
 
 
 class Store:
+    class Model:
+        pass
+
     def __init__(self, value):
         self.value = value
 
@@ -34,6 +37,35 @@ def policy():
     p.fn(run_with)
     p.allow_method_overrides("db", module="host")
     return p
+
+
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_class_attributes_keep_their_identity_during_overrides(isolation):
+    with sandbox(policy(), isolation=isolation) as sb:
+        result = sb.exec(
+            """
+from host import db
+
+def check():
+    class Row(db.Model):
+        pass
+    assert isinstance(Row(), db.Model)
+    assert db.Model is expected
+    return db.read()
+
+class Fake:
+    def read(self):
+        return "fake"
+
+assert check() == "real"
+assert run_with(check, db=Fake()) == "fake"
+assert check() == "real"
+""",
+            namespace={"expected": Store.Model},
+            modules={"host": {"db": Store("real")}},
+            keep=(),
+        )
+    assert result.error is None, result.error
 
 
 @pytest.mark.parametrize("isolation", ["none", "process"])

@@ -159,7 +159,9 @@ assert result.namespace["before"] == result.namespace["after"] == ["original"]
   runs in the worker. The fake can stay there. The caller in the
   parent process has no active override scope.
 - The mapping applies to public callable attributes read through the
-  sandbox's attribute checks. Aliases of the same receiver participate.
+  sandbox's attribute checks. Class-valued attributes keep their usual
+  behavior even though classes are callable. Aliases of the same receiver
+  participate.
   Unknown bindings, two binding names for the same receiver, and using
   a registered receiver as a replacement raise `ValueError` on override.
   The original attribute must be accessible. Its lookup can run a

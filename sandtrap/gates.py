@@ -836,7 +836,9 @@ def make_gates(
             )
         if callable(value):
             real = _maybe_wrap_privileged(value, reg, attr)
-            if bindings is not None:
+            # A class is callable, but replacing it with a dispatch function
+            # breaks subclassing and isinstance even outside an override.
+            if bindings is not None and not issubclass(type(value), type):
                 return bindings.bind(obj, attr, real, __st_getattr__)
             return real
         return value
