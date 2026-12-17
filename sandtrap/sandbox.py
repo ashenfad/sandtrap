@@ -18,7 +18,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from . import lost_writes
+from . import bindings, lost_writes
 from .builtins import (
     TailBuffer,
     _current_sys,
@@ -609,6 +609,16 @@ class Sandbox:
             for mod_name, attributes in modules.items():
                 exec_modules[mod_name] = _ExecModule(mod_name, attributes)
 
+        routes = gates["__st_method_bindings__"]
+        if routes is not None:
+            for name, module_name in self.policy._method_bindings.items():
+                if namespace is not None and name in namespace:
+                    routes.register(name, ns[name])
+                if module_name is not None and modules and module_name in modules:
+                    attrs = modules[module_name]
+                    if name in attrs:
+                        routes.register(name, attrs[name])
+
         ns["__builtins__"] = make_safe_builtins(
             gates["__st_getattr__"],
             checkpoint=gates["__st_checkpoint__"],
@@ -777,6 +787,7 @@ class Sandbox:
         """Set up memory limits, network denial, filesystem interception,
         print/stdout/stderr redirection, and the clock host calls pause."""
         if gates is not None:
+            stack.enter_context(bindings.execution(gates["__st_method_bindings__"]))
             token = _current_sys.set(gates.get("__st_sys__"))
             stack.callback(_current_sys.reset, token)
             token = current_clock.set(gates["__st_host_clock__"])

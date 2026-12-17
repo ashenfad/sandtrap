@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- Embedders can opt resources into `Policy.allow_method_overrides` and use `override_methods` in a trusted helper to substitute public method calls for the duration of a block.
+
 ### Fixed
 
 - `dir()` on a process RPC proxy lists its declared public methods without calling the host.

@@ -512,6 +512,7 @@ class Policy:
         self.functions: dict[str, _FnRegistration] = {}
         self.classes: dict[str, _ClsRegistration] = {}
         self.modules: dict[str, _ModuleRegistration] = {}
+        self._method_bindings: dict[str, str | None] = {}
 
         # O(1) lookup for _find_registration_for
         self._reg_by_cls_id: dict[int, _ClsRegistration] = {}
@@ -547,6 +548,24 @@ class Policy:
         self.extra_module_roots = tuple(extra_module_roots)
         if any(not path.startswith("/") for path in self.extra_module_roots):
             raise ValueError("extra_module_roots must be absolute VFS paths")
+
+    def allow_method_overrides(self, *names: str, module: str | None = None) -> None:
+        """Opt named execution inputs into :func:`sandtrap.override_methods`.
+
+        Each name selects its value in the execution namespace and, if
+        supplied, the same name in the per-execution module. The two
+        may be distinct proxies for one resource in a worker.
+        """
+        if module is not None and (
+            not isinstance(module, str) or not module.isidentifier()
+        ):
+            raise ValueError("Expected a per-execution module name")
+        for name in names:
+            if not isinstance(name, str) or not name.isidentifier():
+                raise ValueError("Expected a method binding name")
+            if name in self._method_bindings and self._method_bindings[name] != module:
+                raise ValueError(f"Conflicting modules for method binding {name!r}")
+        self._method_bindings.update(dict.fromkeys(names, module))
 
     def check_picklable(self) -> list[PolicyProblem]:
         """Every reason this policy can't reach a non-forked worker.
@@ -647,6 +666,7 @@ class Policy:
 
     def __setstate__(self, state: dict) -> None:
         self.__dict__.update(state)
+        self.__dict__.setdefault("_method_bindings", {})
         # Registrations are fully reconstructed before this runs -- module
         # grants re-imported included -- so id() reads the objects this process
         # will actually be asked about.

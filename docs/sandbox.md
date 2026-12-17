@@ -110,6 +110,73 @@ and a live parent-side object goes as an
 [`RpcProxyMarker`](process.md#cross-process-resources-via-rpc) that the worker turns into
 a proxy onto the real object.
 
+### Scoped method overrides
+
+A test helper can substitute a resource for one request while keeping
+imported modules, their state and existing patches intact. The embedder
+chooses the resources on the policy. The helper chooses the substitutes
+inside the running execution.
+
+```python
+from sandtrap import Policy, Sandbox, override_methods
+
+policy = Policy()
+policy.allow_method_overrides("db", module="host")
+
+@policy.fn
+def run_with_db(handler, fake):
+    with override_methods({"db": fake}):
+        return handler()
+
+class Database:
+    def rows(self):
+        return ["original"]
+
+result = Sandbox(policy).exec("""
+from host import db
+read = db.rows
+
+class Fake:
+    def rows(self):
+        return ["test"]
+
+before = read()
+during = run_with_db(read, Fake())
+after = read()
+""", modules={"host": {"db": Database()}})
+
+assert result.error is None
+assert result.namespace["during"] == ["test"]
+assert result.namespace["before"] == result.namespace["after"] == ["original"]
+```
+
+- `policy.allow_method_overrides("db", "mailer")` selects named inputs
+  from `namespace`. Adding `module="host"` also selects those names from
+  `modules["host"]`. Use the same logical resource under both spellings.
+  A worker can create a separate proxy for each spelling.
+- `override_methods(mapping)` runs in trusted code in the executing
+  process. For process isolation, register an importable helper that
+  runs in the worker. The fake can stay there. The caller in the
+  parent process has no active override scope.
+- The mapping applies to public callable attributes read through the
+  sandbox's attribute checks. Aliases of the same receiver participate.
+  Unknown bindings, two binding names for the same receiver, and using
+  a registered receiver as a replacement raise `ValueError` on override.
+  The original attribute must be accessible. Its lookup can run a
+  getter. The replacement goes through its own policy checks and gets
+  only its own grants.
+- A saved method such as `read = db.rows` picks up the active override
+  when called. An earlier result such as `snapshot = db.rows()` keeps
+  its value. Data attributes, operators and calls made directly by host
+  code keep their usual behavior. A scope cannot undo writes or reset
+  module globals.
+- Nested scopes inherit outer substitutions and restore them on exit,
+  including exceptions. Async tasks inherit the context at creation.
+  Finish child work inside the scope. A call through a copied context
+  whose scope has expired raises `RuntimeError`, as does invoking a
+  saved method outside its execution. Keep the scope open through
+  any awaits in the handler.
+
 ## ExecResult
 
 Both `exec()` and `aexec()` return an `ExecResult`:
