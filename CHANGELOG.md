@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.9.0 - 2026-12-16
+
 ### Added
 
 - Embedders can opt resources into `Policy.allow_method_overrides` and use `override_methods` in a trusted helper to substitute public method calls for the duration of a block.
