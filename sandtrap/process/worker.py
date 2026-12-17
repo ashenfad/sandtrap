@@ -120,6 +120,18 @@ class RpcProxy:
         finally:
             del error
 
+    def __dir__(self) -> list[str]:
+        """List the methods this proxy can call without querying the host."""
+        if self._methods is None:
+            return super().__dir__()
+        # Match __getattr__ even for hand-written markers with overlapping names.
+        attributes = set(self._attributes or ())
+        return [
+            name
+            for name in self._methods
+            if not name.startswith("_") and name not in attributes
+        ]
+
     def __getattr__(self, name: str) -> Callable[..., Any]:
         # Dunder lookup falls through to the type, so this only fires
         # for non-dunder attribute access from sandboxed code.

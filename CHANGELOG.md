@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Fixed
+
+- `dir()` on a process RPC proxy lists its declared public methods without calling the host.
+
 ## 0.8.0 - 2026-12-13
 
 ### Added

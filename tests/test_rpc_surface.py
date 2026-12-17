@@ -99,6 +99,32 @@ def declared(client, policy) -> RpcProxyMarker:
     return RpcProxyMarker(target="host:c", methods=methods, attributes=attributes)
 
 
+def test_dir_lists_declared_methods_locally(policy, client):
+    calls = []
+
+    def record(method, args, kwargs):
+        calls.append(method)
+
+    with ProcessSandbox(
+        policy, isolation="none", rpc_handlers={"host:c": record}
+    ) as sb:
+        result = sb.exec(
+            "names = dir(c), dir(empty), dir(manual)",
+            namespace={
+                "c": declared(client, policy),
+                "empty": RpcProxyMarker("host:c", methods=()),
+                "manual": RpcProxyMarker(
+                    "host:c",
+                    methods=("query", "_hidden", "token"),
+                    attributes=("token",),
+                ),
+            },
+        )
+    assert result.error is None
+    assert result.namespace["names"] == (["query"], [], ["query"])
+    assert calls == []
+
+
 def test_method_calls_still_work(policy, client):
     marker = declared(client, policy)
     assert (
@@ -151,6 +177,7 @@ def test_undeclared_markers_keep_working(policy, client):
     """Back-compat: an embedder that hasn't declared a surface still gets
     method calls. Only the silent write is taken away."""
     marker = RpcProxyMarker(target="host:c")
-    assert run(policy, client, "v = c.query('x')", marker).namespace["v"] == (
-        "rows for x"
-    )
+    result = run(policy, client, "names = dir(c)\nv = c.query('x')", marker)
+    assert result.namespace["v"] == "rows for x"
+    assert "__class__" in result.namespace["names"]
+    assert "query" not in result.namespace["names"]
