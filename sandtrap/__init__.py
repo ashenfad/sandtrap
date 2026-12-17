@@ -1,3 +1,4 @@
+from .bindings import override_methods
 from .builtins import current_sys, passthrough_stdio
 from .clock import host_time
 from .errors import (
@@ -45,6 +46,7 @@ __all__ = [
     "VirtualFS",
     "current_sys",
     "host_time",
+    "override_methods",
     "passthrough_stdio",
     "sandbox",
 ]

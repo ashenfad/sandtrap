@@ -15,6 +15,7 @@ from collections.abc import Mapping
 from contextlib import ExitStack
 from typing import Any
 
+from .bindings import _Bindings
 from .builtins import _FrozenBuiltins, make_safe_builtins
 from .clock import HostClock, current_clock, host_time, wrap_host_time
 from .errors import StCancelled, StTickLimit, StTimeout
@@ -623,6 +624,7 @@ def make_gates(
     suitable for injection into the execution namespace.
     ``_timeout`` replaces the policy's timeout for these gates.
     """
+    bindings = _Bindings() if policy._method_bindings else None
     timeout = policy.timeout if _timeout is None else _timeout
     # Gate dict — populated at the end, but closures reference it so
     # VFS module compilation can inject the same gates.
@@ -833,7 +835,10 @@ def make_gates(
                 f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
             )
         if callable(value):
-            return _maybe_wrap_privileged(value, reg, attr)
+            real = _maybe_wrap_privileged(value, reg, attr)
+            if bindings is not None:
+                return bindings.bind(obj, attr, real, __st_getattr__)
+            return real
         return value
 
     def __st_setattr__(obj: Any, attr: str, value: Any) -> None:
@@ -1313,6 +1318,7 @@ def make_gates(
             "__st_capture_context__": __st_capture_context__,
             "__st_vfs__": vfs,
             "__st_exec_modules__": exec_modules,
+            "__st_method_bindings__": bindings,
         }
     )
     return gates
