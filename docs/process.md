@@ -583,13 +583,18 @@ with sandbox(
     result = sb.exec(
         "kv.set('hello', 'world')\n"
         "got = kv.get('hello')\n",
-        namespace={"kv": RpcProxyMarker(target="kv")},
+        namespace={"kv": RpcProxyMarker(target="kv", methods=("get", "set"))},
     )
     assert result.namespace["got"] == "world"
     assert store == {"hello": "world"}
 ```
 
 The worker substitutes the marker with an `RpcProxy` bound to its connection.  Each method call on the proxy sends an `RpcCallMsg` to the parent, the parent dispatches to the registered handler, and the return value (or exception) is shipped back as `RpcReturnMsg`.  Calls block synchronously — the worker is single-threaded so only one RPC is outstanding at a time.
+
+Declaring `methods` lets sandboxed code discover the public methods locally.
+In this example, `dir(kv)` returns `["get", "set"]` without calling the handler.
+An empty tuple exposes no methods. Omitting `methods` keeps the default
+Python listing of the proxy itself.
 
 For typed wrappers, set `marker.wrapper="module:Class"`:
 
