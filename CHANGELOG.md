@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.10.1 - 2026-12-19
+
+### Changed
+
+- Sandtrap now supports MonkeyFS 0.4.x while retaining support for 0.3.1
+  and later 0.3.x versions. If you share persistent VirtualFS state, upgrade
+  all readers before writing with MonkeyFS 0.4. Older readers may ignore
+  metadata rows containing file digests.
+
 ## 0.10.0 - 2026-12-18
 
 ### Added
