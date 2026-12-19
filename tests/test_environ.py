@@ -48,6 +48,24 @@ assert getenv("ONLY_HOST")=="changed"
         assert (await execute("import os; os.system", environ={})).error is not None
 
 
+@pytest.mark.parametrize("isolation", ["none", "process"])
+def test_virtual_environ_dynamic_names(isolation):
+    policy = Policy()
+    policy.module(os, include=("environ", "getenv"))
+    with sandbox(policy, isolation=isolation) as sb:
+        result = sb.exec(
+            """
+import os
+class Name(str):
+    pass
+assert getattr(os, Name("environ")) is os.environ
+assert getattr(os, Name("getenv"))("SANDTRAP_TEST_COLOR") == "blue"
+""",
+            environ={"SANDTRAP_TEST_COLOR": "blue"},
+        )
+        assert result.error is None, result.error
+
+
 def test_virtual_environ_does_not_grant_import():
     with sandbox(Policy(), isolation="none") as sb:
         assert isinstance(sb.exec("import os", environ={}).error, ImportError)

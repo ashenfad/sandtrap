@@ -750,8 +750,12 @@ def make_gates(
         return _MISSING
 
     def __st_getattr__(obj: Any, attr: str) -> Any:
-        if obj is os and type(attr) is str and attr in virtual_os:
-            return virtual_os[attr]
+        if obj is os and virtual_os and issubclass(type(attr), str):
+            # getattr accepts str subclasses. Use the underlying name for
+            # both the virtual lookup and any subsequent policy lookup.
+            attr = str.__str__(attr)
+            if attr in virtual_os:
+                return virtual_os[attr]
         if isinstance(obj, _ExecModule):
             # The module's surface is exactly the mapping the embedder
             # wrote, so the policy's member filters have nothing to say
