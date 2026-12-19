@@ -102,6 +102,7 @@ class ExecMsg:
     namespace: Mapping[str, Any] | None
     stdin: Any | None = None
     argv: list[str] | None = None
+    environ: Mapping[str, str] | None = None
     echo: str | None = None  # per-exec override; None = sandbox default
     modules: Mapping[str, Mapping[str, Any]] | None = None
     """Modules the embedder provided for this execution, name → attributes.

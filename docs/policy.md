@@ -17,6 +17,30 @@ policy = Policy(
 )
 ```
 
+### Per-execution environment variables
+
+If the policy already grants the standard `os` module, passing
+`environ=` to `exec` or `aexec` supplies a private dictionary for
+`os.environ` and `os.getenv` for that call. This also works inside
+workspace modules and isolated workers.
+
+```python
+import os
+from sandtrap import Policy, sandbox
+
+policy = Policy()
+policy.module(os, include=("getcwd",))
+with sandbox(policy) as sb:
+    result = sb.exec("import os; print(os.getenv('COLOR'))", environ={"COLOR": "green"})
+```
+
+Pass string keys and values. The mapping starts with only those entries.
+Changing a value affects subsequent reads within this execution. The
+caller's mapping and process environment stay unchanged. Omitting
+`environ` preserves the existing policy. This feature covers direct reads
+by sandbox code. Libraries executing their own trusted Python continue
+to use their usual process environment.
+
 ### Script exit status
 
 Passing `argv` or `stdin` to an execution provides a synthetic `sys` with

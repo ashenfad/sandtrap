@@ -5,6 +5,7 @@ import builtins as _builtins
 import functools
 import importlib.util
 import inspect
+import os
 import posixpath
 import string as _string_mod
 import sys
@@ -616,6 +617,7 @@ def make_gates(
     _start_rss: int | None = None,
     _filesystem: Any = None,
     _sandbox_sys: Any = None,
+    _environ: Mapping[str, str] | None = None,
     _timeout: float | None = None,
 ) -> dict[str, Any]:
     """Create the set of gate functions for a given policy.
@@ -637,6 +639,23 @@ def make_gates(
     # top-level code and from workspace modules alike, because both run
     # on these gates.
     exec_modules: dict[str, _ExecModule] = {}
+
+    # Only intercept reads on the actual registered module. Leave import
+    # authorization, custom modules named os and every other member alone.
+    virtual_os: dict[str, Any] = {}
+    if (
+        _environ is not None
+        and "os" in policy.modules
+        and policy.resolve_module("os") is os
+    ):
+        env = dict(_environ)
+        if any(type(k) is not str or type(v) is not str for k, v in env.items()):
+            raise TypeError("environ requires string keys and values")
+
+        def getenv(key, default=None):
+            return env.get(key, default)
+
+        virtual_os = {"environ": env, "getenv": getenv}
 
     # VFS module loader (holds its own cache; reads gates dict by
     # reference). getattr: policies pickled by older versions may lack
@@ -731,6 +750,8 @@ def make_gates(
         return _MISSING
 
     def __st_getattr__(obj: Any, attr: str) -> Any:
+        if obj is os and type(attr) is str and attr in virtual_os:
+            return virtual_os[attr]
         if isinstance(obj, _ExecModule):
             # The module's surface is exactly the mapping the embedder
             # wrote, so the policy's member filters have nothing to say
@@ -1011,6 +1032,8 @@ def make_gates(
 
         # Try policy first
         if policy.is_import_allowed(module_name):
+            if module_name == "os" and name in virtual_os:
+                return virtual_os[name]
             # Find effective registration by name to support submodules
             # of recursive registrations (e.g. from os.path import join
             # when only os is registered with recursive=True).
