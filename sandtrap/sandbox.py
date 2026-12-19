@@ -867,6 +867,7 @@ class Sandbox:
         namespace: Mapping[str, Any] | None,
         stdin: Any = None,
         argv: "list[str] | None" = None,
+        environ: Mapping[str, str] | None = None,
         modules: Mapping[str, Mapping[str, Any]] | None = None,
         timeout: float | None = None,
     ) -> tuple[
@@ -921,6 +922,7 @@ class Sandbox:
             _start_rss=start_rss,
             _filesystem=self.filesystem,
             _sandbox_sys=sandbox_sys,
+            _environ=environ,
             _timeout=timeout,
         )
         gates["__st_sys__"] = sandbox_sys
@@ -1055,6 +1057,7 @@ class Sandbox:
         modules: Mapping[str, Mapping[str, Any]] | None = None,
         stdin: "str | Any | None" = None,
         argv: "list[str] | None" = None,
+        environ: Mapping[str, str] | None = None,
         echo: 'Literal["none", "last", "all"] | None' = None,
         keep: "Collection[str] | None" = None,
         timeout: "float | None" = None,
@@ -1076,6 +1079,11 @@ class Sandbox:
         ``echo`` overrides the sandbox's construction-time echo mode
         for this call only (``None`` keeps it) — one sandbox can serve
         a notebook-style surface and a script-semantics surface.
+
+        With an existing grant of the standard os module, ``environ``
+        supplies os.environ and os.getenv for this execution only. They
+        share a private copy of the mapping. No process variables are
+        merged in and libraries still see their usual environment.
 
         ``stdin``/``argv`` (either given) expose a minimal, safe ``sys``
         to the code — ``sys.stdin`` (str or text stream), ``sys.stdout``/
@@ -1139,7 +1147,15 @@ class Sandbox:
                 prints_list,
                 renderer,
             ) = self._compile_and_setup(
-                tree, rewriter, source, namespace, stdin, argv, modules, timeout
+                tree,
+                rewriter,
+                source,
+                namespace,
+                stdin,
+                argv,
+                environ,
+                modules,
+                timeout,
             )
         except SyntaxError as e:
             return ExecResult(error=_await_hint(e, tree))
@@ -1203,6 +1219,7 @@ class Sandbox:
         modules: Mapping[str, Mapping[str, Any]] | None = None,
         stdin: "str | Any | None" = None,
         argv: "list[str] | None" = None,
+        environ: Mapping[str, str] | None = None,
         echo: 'Literal["none", "last", "all"] | None' = None,
         keep: "Collection[str] | None" = None,
         timeout: "float | None" = None,
@@ -1301,7 +1318,15 @@ class Sandbox:
                 prints_list,
                 renderer,
             ) = self._compile_and_setup(
-                tree, rewriter, source, namespace, stdin, argv, modules, timeout
+                tree,
+                rewriter,
+                source,
+                namespace,
+                stdin,
+                argv,
+                environ,
+                modules,
+                timeout,
             )
         except SyntaxError as e:
             return ExecResult(error=e)

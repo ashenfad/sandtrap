@@ -440,6 +440,7 @@ def worker_main(
                         modules=exec_modules,
                         stdin=msg.stdin,
                         argv=msg.argv,
+                        environ=msg.environ,
                         echo=msg.echo,
                         keep=msg.keep,
                         # getattr: a parent older than the field sends none
