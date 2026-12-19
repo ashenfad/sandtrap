@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.10.0 - 2026-12-18
+
+### Added
+
+- Pass `environ=` to `exec` or `aexec` to supply sandbox code with a private
+  copy of environment variables for `os.environ` and `os.getenv`. The policy
+  must still allow importing `os`. Changes stay local to that execution.
+
 ## 0.9.0 - 2026-12-16
 
 ### Added
