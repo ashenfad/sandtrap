@@ -215,6 +215,16 @@ def _dotted_only(pattern: Pattern | None) -> list[str]:
     return [p for p in pattern if isinstance(p, str) and "." in p]
 
 
+_BUILTIN_TYPES = frozenset(
+    (str, bytes, int, float, bool, complex, list, tuple, dict, set, frozenset, range)
+)
+
+# A class's MRO and namespace as the interpreter keeps them, so that reading
+# them runs nothing a metaclass defines.
+_class_mro = type.__dict__["__mro__"].__get__
+_class_dict = type.__dict__["__dict__"].__get__
+
+
 def _qualified_names(obj: Any, attr: str) -> list[str]:
     """Owner-qualified forms of an attribute access, so dotted patterns
     match: ``"DataFrame.eval"`` (class-qualified, checked against every
@@ -226,6 +236,8 @@ def _qualified_names(obj: Any, attr: str) -> list[str]:
         name = getattr(obj, "__name__", None)
         return [f"{name}.{attr}"] if name else []
     klass = obj if isinstance(obj, type) else type(obj)
+    if klass is super:
+        klass = getattr(obj, "__self_class__", None) or klass
     mro = getattr(klass, "__mro__", (klass,))
     return [f"{c.__name__}.{attr}" for c in mro if c is not object]
 
@@ -911,7 +923,67 @@ class Policy:
         # Single-underscore private attrs blocked by default
         if attr.startswith("_"):
             return False, False
-        return True, False
+        return reg is not None or self._class_filters_allow(obj, attr), False
+
+    def _class_filters_allow(self, obj: Any, attr: str) -> bool:
+        """Whether the filters over the class that *attr* comes from let it
+        be read off *obj*, which has no registration of its own: a class a
+        recursive registration covers, one that sandboxed code derived from
+        a registered class, an instance of that, or a ``super()`` in it.
+
+        The nearest class with a registration decides, up to the one that
+        defines the member, so an override in the sandbox is its own.
+        """
+        if type(obj) is super:
+            self_class = getattr(obj, "__self_class__", None)
+            if self_class is None:
+                return True
+            mro = _class_mro(self_class)
+            this_class = getattr(obj, "__thisclass__", None)
+            for at, cls in enumerate(mro):
+                if cls is this_class:
+                    mro = mro[at + 1 :]
+                    break
+        else:
+            klass = obj if issubclass(type(obj), type) else type(obj)
+            # nearly every read is of one of these, and none is covered
+            if klass in _BUILTIN_TYPES:
+                return True
+            mro = _class_mro(klass)
+        for cls in mro:
+            reg = self._registration_over_class(cls)
+            if reg is not None:
+                break
+            if attr in _class_dict(cls):
+                return True
+        else:
+            return True
+        if attr in reg.configure:
+            return True
+        quals = _qualified_names(obj, attr)
+        if reg._exclude_pred(attr) or any(reg._exclude_qual_pred(q) for q in quals):
+            return False
+        if reg._include_pred(attr) or any(reg._include_qual_pred(q) for q in quals):
+            return True
+        # An include list names the library's members. An attribute that no
+        # class defines may be one the sandbox gave its own instance.
+        return not any(attr in _class_dict(cls) for cls in mro)
+
+    def _registration_over_class(self, cls: type) -> Any:
+        """The registration of *cls*, or the recursive one over its module."""
+        reg = self._reg_by_cls_id.get(id(cls))
+        if reg is not None and reg.cls is cls:
+            return reg
+        return self._recursive_registration_over(getattr(cls, "__module__", None))
+
+    def _recursive_registration_over(self, module: Any) -> Any:
+        if isinstance(module, str) and module:
+            for reg in self.modules.values():
+                if reg.recursive and (
+                    module == reg.name or module.startswith(reg.name + ".")
+                ):
+                    return reg
+        return None
 
     def _member_value_allowed(self, obj: Any, attr: str, value: Any) -> bool:
         """Whether a registered module *obj* may hand out *value*, read
@@ -1008,15 +1080,7 @@ class Policy:
                 return reg
 
         # Check if type(obj)'s module is covered by a recursive module registration
-        obj_module = getattr(obj_type, "__module__", None)
-        if obj_module:
-            for reg in self.modules.values():
-                if reg.recursive and (
-                    obj_module == reg.name or obj_module.startswith(reg.name + ".")
-                ):
-                    return reg
-
-        return None
+        return self._recursive_registration_over(getattr(obj_type, "__module__", None))
 
     def is_import_allowed(self, module_name: str) -> bool:
         """Check if a module import is permitted by this policy."""

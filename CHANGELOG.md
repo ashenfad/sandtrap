@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Security
+
+- `include` and `exclude` now hold for a member reached through its class. With
+  pandas granted recursively and `to_pickle` excluded, `df.to_pickle(path)` was
+  refused but `pd.DataFrame.to_pickle(df, path)` ran. The same went for a class
+  that sandboxed code derived from one of the library's, or from one registered
+  with `policy.cls`: its instances, and `super()` in its methods, reached
+  excluded members. An override in the derived class still works.
+
 ## 0.11.0 - 2026-12-28
 
 ### Security

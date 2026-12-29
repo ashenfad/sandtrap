@@ -17,11 +17,14 @@ import logging
 import logging.handlers  # noqa: F401 - bound on logging, as a loaded library is
 import os
 import sys
+import textwrap
 import time
 import types
 import urllib
 
-from sandtrap import Policy, Sandbox
+import pytest
+
+from sandtrap import MemberSpec, Policy, Sandbox
 
 
 def _sandbox(**module_kwargs) -> Sandbox:
@@ -327,3 +330,143 @@ def test_an_include_list_holds_for_members_of_a_type_the_library_defines(monkeyp
         for path in ("other", "sub.other", "Function"):
             result = sb.exec(f"import {name}\n{name}.{path}")
             assert isinstance(result.error, AttributeError), (name, path)
+
+
+# -- a member reached through its class ----------------------------------------
+
+
+def _library(**filters) -> Sandbox:
+    """A library of two classes, granted recursively, or class by class."""
+    module = types.ModuleType("st_class_filters")
+    exec(
+        textwrap.dedent(
+            """
+            class Frame:
+                kind = "frame"
+                def __init__(self): self.rows = 3
+                @staticmethod
+                def load(): return "ran"
+                @classmethod
+                def make(cls): return "ran"
+                def dump(self): return "ran"
+                def size(self): return self.rows
+            class Wide(Frame): pass
+            """
+        ),
+        module.__dict__,
+    )
+    policy = Policy()
+    if filters.pop("by_class", False):
+        policy.module(module, include=("Frame",))
+        policy.cls(module.Frame, **filters)
+    else:
+        policy.module(module, recursive=True, **filters)
+    sys.modules[module.__name__] = module
+    return Sandbox(policy)
+
+
+SPELLINGS = [
+    "Frame().{}",
+    "Frame.{}",
+    "getattr(Frame, '{}')",
+    "type(Frame()).{}",
+    "Mine().{}",
+    "Mine.{}",
+    "Mine().through_super()",
+    "Mine().through_self()",
+]
+
+
+@pytest.mark.parametrize("by_class", [False, True])
+@pytest.mark.parametrize("name", ["dump", "load", "make"])
+@pytest.mark.parametrize("spelling", SPELLINGS)
+def test_an_excluded_member_is_refused_however_it_is_reached(by_class, name, spelling):
+    code = f"""
+from st_class_filters import Frame
+
+class Mine(Frame):
+    def through_super(self): return super().{name}
+    def through_self(self): return self.{name}
+
+{spelling.format(name)}
+"""
+    for exclude in (("_*", "*._*", name), ("_*", f"Frame.{name}")):
+        result = _library(exclude=exclude, by_class=by_class).exec(code)
+        assert isinstance(result.error, AttributeError), result.error
+        assert name in str(result.error)
+    result = _library(by_class=by_class).exec(code)
+    assert result.error is None, result.error
+
+
+@pytest.mark.parametrize("by_class", [False, True])
+def test_a_derived_class_keeps_what_is_its_own(by_class):
+    sb = _library(exclude=("_*", "dump"), by_class=by_class)
+    result = sb.exec(
+        """
+from st_class_filters import Frame
+
+class Mine(Frame):
+    colour = "red"
+    def __init__(self):
+        self.rows = 3
+        self.extra = 1
+    def dump(self): return "mine"
+    def _step(self): return self.size() + self.extra
+    def go(self): return self._step(), self.dump(), self.colour, self.kind
+
+out = Mine().go(), Mine.dump(None), Mine.make()
+"""
+    )
+    assert result.error is None, result.error
+    assert result.namespace["out"] == ((4, "mine", "red", "frame"), "mine", "ran")
+
+
+def test_a_derived_class_still_calls_the_librarys_init():
+    result = _library(exclude=("_*", "dump")).exec(
+        "from st_class_filters import Frame\n"
+        "class Mine(Frame):\n"
+        "    def __init__(self): super().__init__()\n"
+        "n = Mine().size()"
+    )
+    assert result.error is None, result.error
+    assert result.namespace["n"] == 3
+
+
+def test_an_include_list_holds_for_the_class_too():
+    sb = _library(include=("Frame", "size"))
+    head = "from st_class_filters import Frame\n"
+    assert sb.exec(head + "n = Frame.size(Frame())").error is None
+    for code in ("Frame.load()", "class Mine(Frame): pass\nMine().dump()"):
+        assert isinstance(sb.exec(head + code).error, AttributeError)
+    result = sb.exec(
+        head + "class Mine(Frame):\n"
+        "    def go(self):\n"
+        "        self.extra = self.size()\n"
+        "        return self.extra\n"
+        "n = Mine().go()"
+    )
+    assert result.error is None, result.error
+    assert result.namespace["n"] == 3
+
+
+def test_a_configured_member_is_reached_through_a_derived_class():
+    sb = _library(
+        exclude=("_*", "dump"), configure={"dump": MemberSpec()}, by_class=True
+    )
+    result = sb.exec(
+        "from st_class_filters import Frame\n"
+        "class Mine(Frame): pass\n"
+        "out = Mine().dump(), Frame.dump(Frame())"
+    )
+    assert result.error is None, result.error
+
+
+def test_the_nearest_registered_class_decides():
+    # Android is registered in its own right, and lets the member through
+    policy = Policy()
+    policy.cls(Robot, exclude=("_*", "self_destruct"))
+    policy.cls(Android)
+    sb = Sandbox(policy)
+    code = "class Mine({}): pass\nMine('x').self_destruct()"
+    assert sb.exec(code.format("Android")).error is None
+    assert sb.exec(code.format("Robot")).error is not None
