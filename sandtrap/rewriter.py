@@ -291,25 +291,22 @@ class Rewriter(ast.NodeTransformer):
             obj = self.visit(target.value)
             stmts.append(self._make_setattr(obj, target.attr, value, loc))
         elif isinstance(target, (ast.Tuple, ast.List)):
-            # Python unpacks into temporaries, then each is assigned in turn.
-            leaves: list[tuple[ast.expr, str]] = []
-
-            def unpacked(part: ast.expr) -> ast.expr:
-                if isinstance(part, (ast.Tuple, ast.List)):
-                    elts = [unpacked(e) for e in part.elts]
-                    return ast.Tuple(elts=elts, ctx=ast.Store())
-                if isinstance(part, ast.Starred):
-                    return ast.Starred(value=unpacked(part.value), ctx=ast.Store())
-                leaves.append((part, self._new_tmp()))
-                return ast.Name(id=leaves[-1][1], ctx=ast.Store())
-
-            names = unpacked(target)
-            stmts.append(
-                ast.copy_location(ast.Assign(targets=[names], value=value), loc)
+            # One level into temporaries, then each in turn, as Python does: a
+            # nested target is unpacked after the targets before it are set.
+            names: list[ast.expr] = []
+            parts: list[tuple[ast.expr, str]] = []
+            for elt in target.elts:
+                starred = isinstance(elt, ast.Starred)
+                parts.append((elt.value if starred else elt, self._new_tmp()))
+                name: ast.expr = ast.Name(id=parts[-1][1], ctx=ast.Store())
+                names.append(ast.Starred(name, ast.Store()) if starred else name)
+            unpack = ast.Assign(
+                targets=[ast.Tuple(elts=names, ctx=ast.Store())], value=value
             )
-            for leaf, tmp in leaves:
+            stmts.append(ast.copy_location(unpack, loc))
+            for part, tmp in parts:
                 tmp_ref = ast.Name(id=tmp, ctx=ast.Load())
-                self._emit_target_assign(leaf, tmp_ref, stmts, loc)
+                self._emit_target_assign(part, tmp_ref, stmts, loc)
         else:
             # Name, Subscript, etc. — normal assignment
             visited = cast(ast.expr, self.visit(target))
