@@ -15,6 +15,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that sandboxed code derived from one of the library's, or from one registered
   with `policy.cls`: its instances, and `super()` in its methods, reached
   excluded members. An override in the derived class still works.
+- `match` reads attributes through the policy. A class pattern read them
+  straight off the object, so `case object(__globals__=g)` handed sandboxed code
+  a host function's globals, and from there any module; `include`, `exclude` and
+  private names were skipped too, also by way of `__match_args__`. A pattern
+  that names a refused attribute now raises `AttributeError`.
+- Sandboxed code can no longer rebind sandtrap's own `__st_*` names. Assigning
+  to one was refused, but a parameter, an `import ... as`, an `except ... as`, a
+  `def` or `class`, a type parameter and a `match` pattern could each bind one,
+  and so replace a check with a function of their own.
+- An attribute that is starred in an assignment or `for` loop (`*obj._x, b = 1,
+  2`), or is a comprehension's target, no longer skips the check on writes.
+
+### Fixed
+
+- A `match` pattern with a dotted name (`case Color.RED:`, `case shapes.Point():`)
+  works. It raised `ValueError` out of `exec`.
+- Unpacking into attributes (`self.a, self.b = ...`) accepts any iterable and a
+  starred target, and raises `ValueError` when the count is wrong.
 
 ## 0.11.0 - 2026-12-28
 

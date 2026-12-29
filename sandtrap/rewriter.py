@@ -5,6 +5,7 @@ import __future__
 import ast
 import copy
 import sys
+from collections.abc import Iterator
 from typing import TypeVar, cast
 
 from .errors import StValidationError
@@ -75,6 +76,38 @@ def _is_future(node: ast.stmt) -> bool:
         and node.module == "__future__"
         and not node.level
     )
+
+
+def _tuple(*parts: "ast.expr | str") -> ast.Tuple:
+    elts = [ast.Constant(value=p) if isinstance(p, str) else p for p in parts]
+    return ast.Tuple(elts=elts, ctx=ast.Load())
+
+
+def _reads_attributes(pattern: ast.pattern) -> bool:
+    """Whether matching ``pattern`` reads an attribute: of the subject, for a
+    class pattern with anything in it, or to find a dotted class or value."""
+    return any(
+        isinstance(node, ast.Attribute)
+        or (isinstance(node, ast.MatchClass) and (node.patterns or node.kwd_attrs))
+        for node in ast.walk(pattern)
+    )
+
+
+def _check_patterns(node: ast.Match) -> None:
+    """Compile the patterns as written, for the errors only the compiler finds
+    (a name bound twice, a case that can't be reached). Once rewritten, they
+    are no longer patterns to it."""
+    cases = [
+        ast.match_case(
+            pattern=copy.deepcopy(case.pattern),
+            guard=None if case.guard is None else ast.Constant(value=True),
+            body=[ast.Pass()],
+        )
+        for case in node.cases
+    ]
+    match = ast.Match(subject=ast.Constant(value=None), cases=cases)
+    module = ast.Module(body=[ast.copy_location(match, node)], type_ignores=[])
+    compile(ast.fix_missing_locations(module), "<sandtrap>", "exec")
 
 
 class Rewriter(ast.NodeTransformer):
@@ -157,14 +190,20 @@ class Rewriter(ast.NodeTransformer):
     # Validation helpers
     # ------------------------------------------------------------------
 
-    def _check_name_store(self, name: str, node: ast.AST) -> None:
-        """Block assignment/deletion of reserved names."""
-        if name.startswith("__st_"):
+    def _check_reserved(self, name: str | None, node: ast.AST) -> None:
+        """Refuse a name of sandtrap's own, wherever a statement binds one
+        without a ``Name`` node: a parameter, ``except ... as``, an import, a
+        definition, a pattern. The gates are looked up by these names."""
+        if name is not None and name.startswith("__st_"):
             raise StValidationError(
                 f"Cannot assign to reserved name '{name}'",
                 lineno=getattr(node, "lineno", None),
                 col=getattr(node, "col_offset", None),
             )
+
+    def _check_name_store(self, name: str, node: ast.AST) -> None:
+        """Block assignment/deletion of reserved names."""
+        self._check_reserved(name, node)
         if name in _BLOCKED_NAMES:
             raise StValidationError(
                 f"Cannot assign to '{name}'",
@@ -207,6 +246,8 @@ class Rewriter(ast.NodeTransformer):
             return True
         if isinstance(target, (ast.Tuple, ast.List)):
             return any(self._has_attr_in_target(e) for e in target.elts)
+        if isinstance(target, ast.Starred):
+            return self._has_attr_in_target(target.value)
         return False
 
     def _make_getattr(self, obj: ast.expr, attr: str, loc: ast.AST) -> ast.Call:
@@ -250,22 +291,25 @@ class Rewriter(ast.NodeTransformer):
             obj = self.visit(target.value)
             stmts.append(self._make_setattr(obj, target.attr, value, loc))
         elif isinstance(target, (ast.Tuple, ast.List)):
-            for i, elt in enumerate(target.elts):
-                if isinstance(elt, ast.Starred):
-                    raise StValidationError(
-                        "Starred unpacking with attribute targets not yet supported",
-                        lineno=getattr(loc, "lineno", None),
-                        col=getattr(loc, "col_offset", None),
-                    )
-                idx = ast.copy_location(
-                    ast.Subscript(
-                        value=value,
-                        slice=ast.Constant(value=i),
-                        ctx=ast.Load(),
-                    ),
-                    loc,
-                )
-                self._emit_target_assign(elt, idx, stmts, loc)
+            # Python unpacks into temporaries, then each is assigned in turn.
+            leaves: list[tuple[ast.expr, str]] = []
+
+            def unpacked(part: ast.expr) -> ast.expr:
+                if isinstance(part, (ast.Tuple, ast.List)):
+                    elts = [unpacked(e) for e in part.elts]
+                    return ast.Tuple(elts=elts, ctx=ast.Store())
+                if isinstance(part, ast.Starred):
+                    return ast.Starred(value=unpacked(part.value), ctx=ast.Store())
+                leaves.append((part, self._new_tmp()))
+                return ast.Name(id=leaves[-1][1], ctx=ast.Store())
+
+            names = unpacked(target)
+            stmts.append(
+                ast.copy_location(ast.Assign(targets=[names], value=value), loc)
+            )
+            for leaf, tmp in leaves:
+                tmp_ref = ast.Name(id=tmp, ctx=ast.Load())
+                self._emit_target_assign(leaf, tmp_ref, stmts, loc)
         else:
             # Name, Subscript, etc. — normal assignment
             visited = cast(ast.expr, self.visit(target))
@@ -335,7 +379,14 @@ class Rewriter(ast.NodeTransformer):
             value = self.visit(node.value)
             return self._make_setattr(obj, node.target.attr, value, node)
         held = self._hold_annotations(node)
-        rewritten = self._recurse(node)
+        if isinstance(node.target, ast.Attribute):
+            # obj.attr: annotation, with no value, evaluates obj and sets nothing
+            node.target.value = self.visit(node.target.value)
+            if node.annotation is not None:
+                node.annotation = self.visit(node.annotation)
+            rewritten: ast.AST = node
+        else:
+            rewritten = self._recurse(node)
         self._put_back(held)
         return rewritten
 
@@ -415,15 +466,18 @@ class Rewriter(ast.NodeTransformer):
         return stmts
 
     def visit_Delete(self, node: ast.Delete) -> ast.AST | list[ast.stmt]:
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                self._check_name_del(target.id, target)
-
-        if not any(isinstance(t, ast.Attribute) for t in node.targets):
+        if not any(self._has_attr_in_target(t) for t in node.targets):
             return self._recurse(node)
 
+        def each(targets: list[ast.expr]) -> Iterator[ast.expr]:
+            for target in targets:
+                if isinstance(target, (ast.Tuple, ast.List)):
+                    yield from each(target.elts)  # del (a, b) is del a, b
+                else:
+                    yield target
+
         stmts: list[ast.stmt] = []
-        for target in node.targets:
+        for target in each(node.targets):
             if isinstance(target, ast.Attribute):
                 obj = self.visit(target.value)
                 stmts.append(self._make_delattr(obj, target.attr, node))
@@ -449,6 +503,7 @@ class Rewriter(ast.NodeTransformer):
             else:
                 # import a.b binds 'a' (the top-level)
                 bind_name = alias.name.split(".")[0]
+            self._check_reserved(bind_name, node)
 
             call = ast.Call(
                 func=ast.Name(id="__st_import__", ctx=ast.Load()),
@@ -488,6 +543,7 @@ class Rewriter(ast.NodeTransformer):
         stmts: list[ast.stmt] = []
         for alias in node.names:
             bind_name = alias.asname if alias.asname else alias.name
+            self._check_reserved(bind_name, node)
             keywords = []
             if level > 0:
                 keywords.append(
@@ -565,6 +621,7 @@ class Rewriter(ast.NodeTransformer):
         return node
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST | list[ast.stmt]:
+        self._check_reserved(node.name, node)
         held = self._hold_annotations(node)
         node = self._prepend_checkpoint(node)
         self._put_back(held)
@@ -573,12 +630,14 @@ class Rewriter(ast.NodeTransformer):
     def visit_AsyncFunctionDef(
         self, node: ast.AsyncFunctionDef
     ) -> ast.AST | list[ast.stmt]:
+        self._check_reserved(node.name, node)
         held = self._hold_annotations(node)
         node = self._prepend_checkpoint(node)
         self._put_back(held)
         return self._wrap_context_capture(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST | list[ast.stmt]:
+        self._check_reserved(node.name, node)
         # Reject __del__ — prevent pointers to the real runtime and
         # ensure deterministic resource cleanup in sandboxed code.
         for item in node.body:
@@ -704,7 +763,6 @@ class Rewriter(ast.NodeTransformer):
         visit_TryStar = _recurse
 
     # Python 3.10+: match/case
-    visit_Match = _recurse
 
     # ------------------------------------------------------------------
     # Expressions
@@ -728,9 +786,13 @@ class Rewriter(ast.NodeTransformer):
             # obj.attr → __st_getattr__(obj, 'attr')
             return self._make_getattr(node.value, node.attr, node)
 
-        # Store/Del context — return with visited .value.
-        # The parent Assign/Delete/AugAssign handles gate injection.
-        return node
+        # Assign, AugAssign, AnnAssign and Delete take their attribute targets
+        # apart and never get here: anywhere else it would go ungated.
+        raise StValidationError(
+            "An attribute can't be a target here",
+            lineno=node.lineno,
+            col=node.col_offset,
+        )
 
     def visit_Name(self, node: ast.Name) -> ast.AST:
         if isinstance(node.ctx, ast.Load) and node.id == "__import__":
@@ -793,14 +855,144 @@ class Rewriter(ast.NodeTransformer):
     # Pattern matching (3.10+)
     # ------------------------------------------------------------------
 
-    visit_match_case = _recurse
+    def visit_Match(self, node: ast.Match) -> ast.AST:
+        gated = [_reads_attributes(case.pattern) for case in node.cases]
+        if any(gated):
+            _check_patterns(node)
+        node.subject = self.visit(node.subject)
+        for case, gate in zip(node.cases, gated):
+            if gate:
+                self._gate_case(case)
+            else:
+                case.pattern = self.visit(case.pattern)
+                if case.guard is not None:
+                    case.guard = self.visit(case.guard)
+            case.body = self._visit_block(case.body)
+        return node
+
+    def _visit_block(self, body: list[ast.stmt]) -> list[ast.stmt]:
+        block = cast(ast.Module, self._recurse(ast.Module(body=body, type_ignores=[])))
+        return block.body
+
+    def _gate_case(self, case: ast.match_case) -> None:
+        """Turn ``case Point(x=a) if a:`` into a guard that has
+        ``__st_match__`` read the attributes (see :mod:`sandtrap.matching`)::
+
+            case __st_subject__ if (
+                (__st_bound__ := __st_match__(__st_subject__, <pattern>, 1))
+                is not None
+                and [a := __st_bound__[0]]
+                and a
+            ):
+
+        As in Python, the names are bound once the whole pattern has matched,
+        before the guard. Every class and value in the pattern is evaluated
+        first, where Python evaluates each when it gets to it."""
+        loc = case.pattern
+        names: dict[str, int] = {}
+        pattern = self._pattern(case.pattern, names)
+
+        def load(name: str) -> ast.Name:
+            return ast.Name(id=name, ctx=ast.Load())
+
+        call = ast.Call(
+            func=load("__st_match__"),
+            args=[load("__st_subject__"), pattern, ast.Constant(value=len(names))],
+            keywords=[],
+        )
+        found = ast.NamedExpr(
+            target=ast.Name(id="__st_bound__", ctx=ast.Store()), value=call
+        )
+        tests: list[ast.expr] = [
+            ast.Compare(
+                left=found, ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]
+            )
+        ]
+        if names:
+            binds: list[ast.expr] = [
+                ast.NamedExpr(
+                    target=ast.Name(id=name, ctx=ast.Store()),
+                    value=ast.Subscript(
+                        value=load("__st_bound__"),
+                        slice=ast.Constant(value=at),
+                        ctx=ast.Load(),
+                    ),
+                )
+                for name, at in names.items()
+            ]
+            # a list with something in it, so always true
+            tests.append(ast.List(elts=binds, ctx=ast.Load()))
+        if case.guard is not None:
+            tests.append(self.visit(case.guard))
+        gate = tests[0] if len(tests) == 1 else ast.BoolOp(op=ast.And(), values=tests)
+        for part in ast.walk(gate):
+            if "lineno" in part._attributes and not hasattr(part, "lineno"):
+                ast.copy_location(part, loc)
+        case.guard = gate
+        case.pattern = ast.copy_location(ast.MatchAs(name="__st_subject__"), loc)
+
+    def _pattern(self, node: ast.pattern, names: dict[str, int]) -> ast.expr:
+        """``node`` as the tuple :mod:`sandtrap.matching` reads, adding each
+        name it binds to ``names``."""
+
+        def bind(name: str) -> ast.expr:
+            self._check_reserved(name, node)
+            return ast.Constant(value=names.setdefault(name, len(names)))
+
+        def all_of(patterns: list[ast.pattern]) -> ast.expr:
+            return _tuple(*(self._pattern(p, names) for p in patterns))
+
+        nothing = ast.Constant(value=None)
+        if isinstance(node, ast.MatchValue):
+            return _tuple("value", self.visit(node.value))
+        if isinstance(node, ast.MatchSingleton):
+            return _tuple("is", ast.Constant(value=node.value))
+        if isinstance(node, ast.MatchOr):
+            return _tuple("or", all_of(node.patterns))
+        if isinstance(node, ast.MatchSequence):
+            return _tuple("sequence", all_of(node.patterns))
+        if isinstance(node, ast.MatchStar):
+            return _tuple("star", bind(node.name) if node.name else nothing)
+        if isinstance(node, ast.MatchAs):
+            if node.name is None:
+                return _tuple("any")
+            if node.pattern is None:
+                return _tuple("bind", bind(node.name))
+            inner = self._pattern(node.pattern, names)
+            return _tuple("as", inner, bind(node.name))
+        if isinstance(node, ast.MatchMapping):
+            keys = _tuple(*(self.visit(key) for key in node.keys))
+            values = all_of(node.patterns)
+            return _tuple(
+                "mapping", keys, values, bind(node.rest) if node.rest else nothing
+            )
+        if isinstance(node, ast.MatchClass):
+            return _tuple(
+                "class",
+                self.visit(node.cls),
+                all_of(node.patterns),
+                _tuple(*node.kwd_attrs),
+                all_of(node.kwd_patterns),
+            )
+        return cast(ast.expr, self.generic_visit(node))
+
     visit_MatchValue = _recurse
     visit_MatchSingleton = _recurse
     visit_MatchSequence = _recurse
-    visit_MatchStar = _recurse
-    visit_MatchMapping = _recurse
-    visit_MatchClass = _recurse
-    visit_MatchAs = _recurse
+    visit_MatchClass = _recurse  # one that reads no attribute: see visit_Match
+
+    def visit_MatchStar(self, node: ast.MatchStar) -> ast.AST:
+        self._check_reserved(node.name, node)
+        return self._recurse(node)
+
+    def visit_MatchMapping(self, node: ast.MatchMapping) -> ast.AST:
+        self._check_reserved(node.rest, node)
+        return self._recurse(node)
+
+    def visit_MatchAs(self, node: ast.MatchAs) -> ast.AST:
+        self._check_reserved(node.name, node)
+        return self._recurse(node)
+
     visit_MatchOr = _recurse
 
     # ------------------------------------------------------------------
@@ -816,6 +1008,7 @@ class Rewriter(ast.NodeTransformer):
         the sandbox's own control signals, defeating timeouts and
         cancellation.
         """
+        self._check_reserved(node.name, node)
         if node.type is None:
             node.type = ast.Name(id="Exception", ctx=ast.Load())
             ast.copy_location(node.type, node)
@@ -839,7 +1032,11 @@ class Rewriter(ast.NodeTransformer):
         return node
 
     visit_arguments = _recurse
-    visit_arg = _recurse
+
+    def visit_arg(self, node: ast.arg) -> ast.AST:
+        self._check_reserved(node.arg, node)
+        return self._recurse(node)
+
     visit_keyword = _recurse
     visit_alias = _recurse
     visit_withitem = _recurse
@@ -886,9 +1083,14 @@ class Rewriter(ast.NodeTransformer):
     # ------------------------------------------------------------------
 
     if sys.version_info >= (3, 12):
-        visit_TypeVar = _recurse
-        visit_ParamSpec = _recurse
-        visit_TypeVarTuple = _recurse
+
+        def _visit_type_param(self, node: ast.AST) -> ast.AST:
+            self._check_reserved(node.name, node)  # type: ignore[attr-defined]
+            return self._recurse(node)
+
+        visit_TypeVar = _visit_type_param
+        visit_ParamSpec = _visit_type_param
+        visit_TypeVarTuple = _visit_type_param
         visit_TypeAlias = _recurse
 
     # ------------------------------------------------------------------

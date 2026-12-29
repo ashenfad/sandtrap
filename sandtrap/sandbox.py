@@ -854,7 +854,7 @@ class Sandbox:
         rewriter.future_flags = future
         try:
             tree = rewriter.visit(tree)
-        except StValidationError as e:
+        except (SyntaxError, StValidationError) as e:
             return ExecResult(error=e)
 
         return tree, rewriter

@@ -101,7 +101,8 @@ the import set is not.
 - **`type(name, bases, dict)`** -- three-arg form blocked (prevents dynamic class creation outside the rewriter)
 - **`str.format` traversal** -- `"{0.__class__}".format(obj)` blocked
 - **`__builtins__` access** -- blocked at the AST level; sandboxed code cannot read `__builtins__`
-- **`__st_*` names** -- reserved namespace rejected at validation time
+- **`__st_*` names** -- reserved namespace rejected at validation time, however a statement would bind one
+- **Attributes in `match` patterns** -- `case Point(x=0)` reads `x` off the subject, so it goes through the same check as `subject.x`, as do the names in a class's `__match_args__`. One the policy refuses raises `AttributeError`; one that isn't there is no match, as in Python. To do this, sandtrap matches a case with a class pattern or a dotted name in it itself (`sandtrap/matching.py`). It differs from Python in one way: every class and value in such a case is evaluated before its matching starts, where Python evaluates each when it gets to it
 - **`globals()`** -- not available
 - **Bare `except:`** -- automatically rewritten to `except Exception:`. Without this, sandboxed code could swallow `BaseException` subclasses that the sandbox relies on for control flow (`StTimeout`, `StCancelled`, `KeyboardInterrupt`, `SystemExit`), defeating timeouts and cancellation. This is a deliberate semantic change -- Python's bare `except:` normally catches everything, but in the sandbox it only catches `Exception` and below. No warning is emitted; the rewrite is silent and unconditional
 
