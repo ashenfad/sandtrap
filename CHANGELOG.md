@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before. A library that re-exports a module from another package needs that
   package granted too: for `plotly.colors.qualitative`, grant
   `_plotly_utils.colors`.
+- The `include` and `exclude` filters of a recursive grant now also hold in its
+  submodules when it is registered under another name, as with
+  `policy.module(numpy, name="np", recursive=True)`. They were skipped there.
 
 ## 0.10.1 - 2026-12-19
 
