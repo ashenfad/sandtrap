@@ -21,6 +21,7 @@ from .builtins import _FrozenBuiltins, make_safe_builtins
 from .clock import HostClock, current_clock, host_time, wrap_host_time
 from .errors import StCancelled, StTickLimit, StTimeout
 from .fs import current_fs, suspend
+from .matching import make_matcher
 from .net.context import allow_network, network_allowed
 from .policy import (
     INTROSPECTION_DUNDERS,
@@ -670,9 +671,23 @@ def make_gates(
     def _caller_lineno(depth: int = 2) -> int | None:
         """Get the line number of the sandboxed code that triggered a gate."""
         try:
-            return sys._getframe(depth).f_lineno
+            frame = sys._getframe(depth)
+            while frame.f_globals.get("__name__") == make_matcher.__module__:
+                frame = frame.f_back
+            return frame.f_lineno
         except (ValueError, AttributeError):
             return None
+
+    def _refusal(obj: Any, attr: str) -> AttributeError:
+        """What a refused read raises. Marked, so that a match statement can
+        tell it from an attribute that isn't there."""
+        lineno = _caller_lineno(3)
+        loc = f" (line {lineno})" if lineno else ""
+        error = AttributeError(
+            f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
+        )
+        error._st_refused = True  # type: ignore[attr-defined]
+        return error
 
     def _import_error_message(module_name: str) -> str:
         """Distinguish 'not granted' from 'exists, but not where imports
@@ -789,11 +804,7 @@ def make_gates(
                 method = _sandbox_method(obj, attr)
                 if method is not _MISSING:
                     return method
-            lineno = _caller_lineno()
-            loc = f" (line {lineno})" if lineno else ""
-            raise AttributeError(
-                f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
-            )
+            raise _refusal(obj, attr)
 
         # Intercept str.format / str.format_map to block field traversal
         if isinstance(obj, str) and attr in ("format", "format_map"):
@@ -822,11 +833,7 @@ def make_gates(
             value = _static_introspection_value(obj, attr)
             if type(value) is str or (value is None and attr == "__doc__"):
                 return value
-            lineno = _caller_lineno()
-            loc = f" (line {lineno})" if lineno else ""
-            raise AttributeError(
-                f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
-            )
+            raise _refusal(obj, attr)
 
         # A module's metadata, read as data or not at all (see
         # MODULE_METADATA_DUNDERS); the policy let it this far only for a
@@ -835,11 +842,7 @@ def make_gates(
             value = module_metadata(obj, attr)
             if value is not NO_METADATA:
                 return value
-            lineno = _caller_lineno()
-            loc = f" (line {lineno})" if lineno else ""
-            raise AttributeError(
-                f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
-            )
+            raise _refusal(obj, attr)
 
         # A getter -- a property, a module's __getattr__ -- is host code the
         # registration vouches for as it does the methods, so it runs under
@@ -854,11 +857,7 @@ def make_gates(
         else:
             value = getattr(obj, attr)
         if check_value and not policy._member_value_allowed(obj, attr, value):
-            lineno = _caller_lineno()
-            loc = f" (line {lineno})" if lineno else ""
-            raise AttributeError(
-                f"Attribute '{attr}' is not accessible on '{type(obj).__name__}'{loc}"
-            )
+            raise _refusal(obj, attr)
         if callable(value):
             real = _maybe_wrap_privileged(value, reg, attr)
             # A class is callable, but replacing it with a dispatch function
@@ -1340,6 +1339,7 @@ def make_gates(
             "__st_getattr__": __st_getattr__,
             "__st_setattr__": __st_setattr__,
             "__st_delattr__": __st_delattr__,
+            "__st_match__": make_matcher(__st_getattr__),
             "__st_import__": __st_import__,
             "__st_importfrom__": __st_importfrom__,
             "__st_dynimport__": __st_dynimport__,
