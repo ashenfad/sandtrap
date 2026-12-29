@@ -16,7 +16,9 @@ Two previously-silent policy gaps:
 import logging
 import logging.handlers  # noqa: F401 - bound on logging, as a loaded library is
 import os
+import sys
 import time
+import types
 import urllib
 
 from sandtrap import Policy, Sandbox
@@ -292,3 +294,36 @@ def test_a_renamed_grant_that_is_not_recursive_keeps_its_submodules():
     sb = Sandbox(policy)
     assert sb.exec("import log\nlog.getLevelName(10)").error is None
     assert sb.exec("import log\nlog.handlers").error is not None
+
+
+def test_an_include_list_holds_for_members_of_a_type_the_library_defines(monkeypatch):
+    """numpy's functions are instances of a class numpy defines."""
+    lib = types.ModuleType("fakelib")
+    sub = types.ModuleType("fakelib.sub")
+
+    class Function:
+        def __call__(self):
+            return "called"
+
+    class Granted:
+        pass
+
+    Function.__module__ = Granted.__module__ = "fakelib"
+    for module in (lib, sub):
+        module.wanted, module.other = Function(), Function()
+    lib.sub, lib.Function, lib.Granted = sub, Function, Granted
+    monkeypatch.setitem(sys.modules, "fakelib", lib)
+    monkeypatch.setitem(sys.modules, "fakelib.sub", sub)
+
+    for name in ("fakelib", "fl"):
+        policy = Policy()
+        policy.module(lib, name=name, recursive=True, include="wanted")
+        policy.cls(Granted)
+        sb = Sandbox(policy)
+        # a submodule stays reachable, and so does a class granted by itself
+        for path in ("wanted()", "sub.wanted()", "Granted"):
+            result = sb.exec(f"import {name}\n{name}.{path}")
+            assert result.error is None, (name, path, result.error)
+        for path in ("other", "sub.other", "Function"):
+            result = sb.exec(f"import {name}\n{name}.{path}")
+            assert isinstance(result.error, AttributeError), (name, path)
