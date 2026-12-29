@@ -470,3 +470,27 @@ def test_the_nearest_registered_class_decides():
     code = "class Mine({}): pass\nMine('x').self_destruct()"
     assert sb.exec(code.format("Android")).error is None
     assert sb.exec(code.format("Robot")).error is not None
+
+
+def test_a_class_that_cannot_be_hashed_is_judged_like_any_other():
+    class Meta(type):
+        __hash__ = None
+
+    class Plain(metaclass=Meta):
+        shown = 1
+
+    class Granted(metaclass=Meta):
+        shown = 1
+        hidden = 2
+
+    policy = Policy()
+    policy.cls(Granted, exclude="hidden")
+    namespace = {"plain": Plain()}
+    result = Sandbox(policy).exec(
+        "class Derived(Granted): pass\nx = plain.shown + Derived().shown",
+        namespace=namespace,
+    )
+    assert result.error is None
+    assert result.namespace["x"] == 2
+    result = Sandbox(policy).exec("class Derived(Granted): pass\nx = Derived().hidden")
+    assert isinstance(result.error, AttributeError)
