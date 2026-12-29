@@ -4,6 +4,7 @@ import importlib
 import importlib.util
 import inspect
 import pickle
+import sys
 import warnings
 from dataclasses import dataclass, field
 from types import ModuleType
@@ -836,7 +837,7 @@ class Policy:
             self._find_registration_for(obj), obj, attr
         )
         if allowed and check_value:
-            return self._member_value_allowed(getattr(obj, attr, None))
+            return self._member_value_allowed(obj, attr, getattr(obj, attr, None))
         return allowed
 
     def _member_allowed(self, reg: Any, obj: Any, attr: str) -> tuple[bool, bool]:
@@ -894,9 +895,11 @@ class Policy:
                     reg._exclude_qual_pred(q) for q in quals
                 ):
                     return False, False
-                # A non-recursive module registration doesn't hand out its
-                # submodules, which only the value read can tell.
-                return True, is_module and not getattr(reg, "recursive", False)
+                # A registration doesn't hand out the other modules its
+                # own imports: a non-recursive one no module at all, a
+                # recursive one only its submodules. Which it is, only
+                # the value read can tell.
+                return True, is_module
 
         # Interpreter-internal attrs (frames, code objects, etc.)
         if attr in BLOCKED_INTERNAL_ATTRS:
@@ -911,14 +914,22 @@ class Policy:
             return False, False
         return True, False
 
-    def _member_value_allowed(self, value: Any) -> bool:
-        """Whether a non-recursive module registration may hand out *value*,
-        read through a name :meth:`_member_allowed` let through: anything
-        but a submodule that is not registered itself."""
-        return (
-            not isinstance(value, ModuleType)
-            or self._find_registration_for(value) is not None
-        )
+    def _member_value_allowed(self, obj: Any, attr: str, value: Any) -> bool:
+        """Whether a registered module *obj* may hand out *value*, read
+        through a name :meth:`_member_allowed` let through: anything but a
+        module that no registration covers. ``matplotlib`` imports
+        ``subprocess``, and granting the one doesn't grant the other."""
+        if not isinstance(value, ModuleType):
+            return True
+        if self._find_registration_for(value) is not None:
+            return True
+        # A submodule whose own name says otherwise: ``os.path`` is
+        # ``posixpath``. It is importable under its parent's name.
+        name = getattr(obj, "__name__", None)
+        if not isinstance(name, str) or type(attr) is not str:
+            return False
+        full_name = f"{name}.{attr}"
+        return sys.modules.get(full_name) is value and self.is_import_allowed(full_name)
 
     def _find_registration_for(self, obj: Any) -> Any:
         """Find a policy registration that applies to the given object."""
@@ -1028,11 +1039,17 @@ class Policy:
                 path = parent
                 for part in parts[i:]:
                     path = f"{path}.{part}"
+                    owner = obj
                     try:
                         obj = getattr(obj, part)
                     except AttributeError:
                         # Lazy submodule not yet loaded as a parent attribute.
                         obj = importlib.import_module(path)
+                    else:
+                        # ``import matplotlib.subprocess`` names an import of
+                        # matplotlib's, not a submodule.
+                        if not self._member_value_allowed(owner, part, obj):
+                            raise ImportError(f"Module '{path}' is not allowed")
                 return obj
         raise ImportError(f"Module '{module_name}' not registered")
 
@@ -1113,5 +1130,10 @@ class Policy:
 
         if isinstance(candidate, ModuleType) and not self.is_import_allowed(full_name):
             raise refused
+        if not self._member_value_allowed(module_obj, member_name, candidate):
+            raise ImportError(
+                f"'{member_name}' is not available from '{module_name}' "
+                f"(it is another module, which the policy does not allow)."
+            )
 
         return candidate

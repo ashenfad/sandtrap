@@ -13,6 +13,10 @@ Two previously-silent policy gaps:
    ``Owner.attr`` (every class in the MRO) and ``package.module.attr``.
 """
 
+import logging
+import logging.handlers  # noqa: F401 - bound on logging, as a loaded library is
+import os
+import time
 import urllib
 
 from sandtrap import Policy, Sandbox
@@ -192,3 +196,63 @@ def test_bare_include_still_matches_bare_names():
     assert result.error is None
     result = sb.exec("Robot('Hal').self_destruct()")
     assert result.error is not None
+
+
+# -- a library's own imports --------------------------------------------------
+
+
+def test_a_recursive_grant_does_not_hand_out_what_the_library_imports():
+    # logging.handlers imports os, socket and pickle; logging imports sys
+    policy = Policy()
+    policy.module(logging, recursive=True)
+    sb = Sandbox(policy)
+    for code in (
+        "import logging.handlers\nlogging.handlers.pickle",
+        "import logging.handlers\ngetattr(logging.handlers, 'socket')",
+        "import logging\nlogging.sys.modules",
+        "from logging.handlers import pickle",
+        "from logging import sys as s",
+        "import logging.handlers.pickle\nlogging.handlers.pickle",
+        "import logging.sys as s",
+        "from logging.handlers.pickle import loads",
+    ):
+        assert sb.exec(code).error is not None, code
+
+
+def test_a_recursive_grant_still_hands_out_its_submodules():
+    policy = Policy()
+    policy.module(logging, recursive=True)
+    result = Sandbox(policy).exec(
+        "import logging.handlers\n"
+        "from logging import handlers\n"
+        "same = logging.handlers is handlers\n"
+        "size = handlers.DEFAULT_TCP_LOGGING_PORT\n"
+    )
+    assert result.error is None, result.error
+    assert result.namespace["same"] is True
+
+
+def test_an_import_that_is_granted_itself_stays_reachable():
+    policy = Policy()
+    policy.module(logging, recursive=True)
+    policy.module(time)
+    result = Sandbox(policy).exec("import logging\nx = logging.time.time() > 0")
+    assert result.error is None, result.error
+    assert result.namespace["x"] is True
+
+
+def test_a_submodule_under_another_name_stays_reachable():
+    # os.path is posixpath or ntpath, by its own name
+    policy = Policy()
+    policy.module(os, recursive=True)
+    sb = Sandbox(policy)
+    for code in (
+        "import os\nx = os.path.basename('a/b')",
+        "import os.path\nx = os.path.basename('a/b')",
+        "from os import path\nx = path.basename('a/b')",
+        "from os.path import basename\nx = basename('a/b')",
+    ):
+        result = sb.exec(code)
+        assert result.error is None, (code, result.error)
+        assert result.namespace["x"] == "b"
+    assert sb.exec("import os\nos.sys").error is not None
