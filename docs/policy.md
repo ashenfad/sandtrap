@@ -301,6 +301,11 @@ Patterns **without** a dot match the bare member name. Patterns
 
 Callable predicates receive bare member names only.
 
+A filter holds for a member however it is reached: on an instance, on the
+class (`DataFrame.to_pickle(df, path)`), and through a class that sandboxed
+code derives from the registered one, `super()` included. An override in the
+derived class is the sandbox's own.
+
 Filters on a `recursive=True` registration apply to its submodules
 too — `policy.module(numpy, recursive=True, exclude=("_*", "*._*",
 "numpy.random.seed"))` blocks `numpy.random.seed` by attribute access
