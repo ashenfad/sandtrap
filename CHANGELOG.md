@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `include` and `exclude` filters of a recursive grant now also hold in its
   submodules when it is registered under another name, as with
   `policy.module(numpy, name="np", recursive=True)`. They were skipped there.
+- An `include` list on a recursive grant no longer lets through members whose
+  type the library itself defines. With `include="array"`, `numpy.sum` and
+  `numpy.save` could still be read as attributes of `numpy`.
 
 ## 0.10.1 - 2026-12-19
 

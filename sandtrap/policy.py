@@ -880,16 +880,15 @@ class Policy:
                 ):
                     # Before denying, check if the attribute is a separately
                     # registered submodule (e.g., os.path registered alongside
-                    # os), as the module's own namespace binds it. Read
-                    # statically: a module's __getattr__ answering for the
-                    # name would be host code run for a name the filters
+                    # os) or class, as the module's own namespace binds it.
+                    # Read statically: a module's __getattr__ answering for
+                    # the name would be host code run for a name the filters
                     # refuse.
-                    sub_obj = (
-                        inspect.getattr_static(obj, attr, None) if is_module else None
-                    )
                     return (
-                        sub_obj is not None
-                        and self._find_registration_for(sub_obj) is not None
+                        is_module
+                        and self._is_itself_registered(
+                            inspect.getattr_static(obj, attr, None)
+                        )
                     ), False
                 if reg._exclude_pred(attr) or any(
                     reg._exclude_qual_pred(q) for q in quals
@@ -932,6 +931,19 @@ class Policy:
         if sys.modules.get(f"{name}.{attr}") is not value:
             return False
         return bool(getattr(self._find_registration_for(obj), "recursive", False))
+
+    def _is_itself_registered(self, obj: Any) -> bool:
+        """Whether *obj* is a module a registration covers, or the very object
+        one was made for. An instance of a registered type isn't: numpy's
+        functions are of a type numpy defines, so by that measure an include
+        list on numpy would let every one of them through."""
+        if isinstance(obj, ModuleType):
+            return self._find_registration_for(obj) is not None
+        reg = self._reg_by_module_id.get(id(obj))
+        if reg is not None and reg.obj is obj:
+            return True
+        reg = self._reg_by_cls_id.get(id(obj))
+        return reg is not None and reg.cls is obj
 
     def _find_registration_for(self, obj: Any) -> Any:
         """Find a policy registration that applies to the given object."""
