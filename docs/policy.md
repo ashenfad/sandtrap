@@ -308,6 +308,12 @@ and by `from numpy.random import seed` alike. Bare excludes gate the
 terminal segment of submodule imports as well (the default `"_*"`
 blocks `import numpy._core`).
 
+A registration covers a library's own submodules, not the other modules it
+imports. With `policy.module(matplotlib, recursive=True)`, sandboxed code can't
+use `matplotlib.subprocess`, in any form, unless `subprocess` is registered
+too. If a library re-exports a module from another package, register that
+package: `plotly.colors.qualitative` needs `_plotly_utils.colors`.
+
 ## Per-member overrides
 
 Use `MemberSpec` in the `configure` dict for fine-grained control:

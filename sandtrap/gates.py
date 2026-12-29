@@ -853,7 +853,7 @@ def make_gates(
                 value = getattr(obj, attr)
         else:
             value = getattr(obj, attr)
-        if check_value and not policy._member_value_allowed(value):
+        if check_value and not policy._member_value_allowed(obj, attr, value):
             lineno = _caller_lineno()
             loc = f" (line {lineno})" if lineno else ""
             raise AttributeError(

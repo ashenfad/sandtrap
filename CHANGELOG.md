@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-28
+
+### Security
+
+- A module granted with `recursive=True` no longer hands out the other
+  modules it imports. With matplotlib granted, sandboxed code could use
+  `matplotlib.subprocess`, although it couldn't import `subprocess`. The same
+  went for `from matplotlib import subprocess` and `import
+  matplotlib.subprocess as s`. Each is now refused unless a registration covers
+  the module. Submodules, and modules granted on their own, are reachable as
+  before. A library that re-exports a module from another package needs that
+  package granted too: for `plotly.colors.qualitative`, grant
+  `_plotly_utils.colors`.
+
 ## 0.10.1 - 2026-12-19
 
 ### Changed
