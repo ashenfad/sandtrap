@@ -38,6 +38,7 @@ _flags = type.__dict__["__flags__"].__get__
 _name = type.__dict__["__name__"].__get__
 
 _MISSING = object()
+_REST = ("star", None)  # *_
 
 
 def make_matcher(read: Callable[[Any, str], Any]) -> Callable[..., list[Any] | None]:
@@ -81,24 +82,36 @@ def make_matcher(read: Callable[[Any, str], Any]) -> Callable[..., list[Any] | N
     def sequence(patterns: tuple[Any, ...], subject: Any, bound: list[Any]) -> bool:
         if not _flags(type(subject)) & _SEQUENCE:
             return False
+        size = len(patterns)
         star = next((i for i, p in enumerate(patterns) if p[0] == "star"), None)
         if star is None:
-            if len(subject) != len(patterns):
+            if len(subject) != size:
                 return False
-            pairs = list(zip(patterns, subject, strict=True))
+        elif size > 1 and len(subject) < size - 1:
+            return False
+        # Only what a pattern looks at is read: `[first, *_]` takes one item of
+        # a range of any length.
+        looks = [i for i, p in enumerate(patterns) if p not in (("any",), _REST)]
+        if not looks:
+            return True
+        if star is not None and patterns[star] == _REST:
+            for i in looks:
+                at = i if i < star else len(subject) - (size - i)
+                if not matches(patterns[i], subject[at], bound):
+                    return False
+            return True
+        if star is None:
+            items = [item for _, item in zip(patterns, subject, strict=True)]
         else:
-            after = len(patterns) - star - 1
-            if len(subject) < star + after:
-                return False
             items = list(subject)
-            end = len(items) - after
-            pairs = [
-                *zip(patterns[:star], items[:star], strict=True),
-                *zip(patterns[star + 1 :], items[end:], strict=True),
-            ]
-            if patterns[star][1] is not None:
-                bound[patterns[star][1]] = items[star:end]
-        return all(matches(p, item, bound) for p, item in pairs)
+            end = len(items) - (size - star - 1)
+            items[star:end] = [items[star:end]]
+        for pattern, item in zip(patterns, items, strict=True):
+            if pattern[0] == "star":
+                bound[pattern[1]] = item
+            elif not matches(pattern, item, bound):
+                return False
+        return True
 
     def mapping(
         keys: tuple[Any, ...],

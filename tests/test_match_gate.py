@@ -226,7 +226,7 @@ SAME_AS_PYTHON = {
         try:
             match P(1):
                 case K(x=1): pass
-        except TypeError as e: out = str(e)
+        except TypeError as e: out = type(e)  # the words differ by version
         """,
     "a getter that raises": """
         class B:
@@ -253,6 +253,20 @@ def test_matches_as_python_does(run, code):
     result = run(code)
     assert result.error is None
     assert result.namespace["out"] == python["out"]
+
+
+def test_a_star_that_binds_nothing_reads_only_what_is_matched(run):
+    result = run("""\
+        class NoIter(list):
+            def __iter__(self): raise ValueError("iterated")
+        out = []
+        match range(10**12):
+            case [int(a), *_, int(b)]: out.append((a, b))
+        match NoIter([1, 2, 3]):
+            case [int(a), *_]: out.append(a)
+        """)
+    assert result.error is None
+    assert result.namespace["out"] == [(0, 10**12 - 1), 1]
 
 
 def test_match_in_async_code(policy):
@@ -326,6 +340,24 @@ def test_no_target_sets_or_deletes_a_refused_attribute(run, code):
     HOLDER._x = "kept"
     assert run(code).error is not None
     assert HOLDER._x == "kept"
+
+
+def test_nested_targets_are_set_in_order(run):
+    result = run("""\
+        class C: x = 0
+        c = C()
+        try:
+            c.x, (a, b) = [1, [2]]
+        except ValueError:
+            first = c.x
+        def later():
+            yield n
+            yield c.x
+        n, c.x, (d, c.y), *(c.z, e) = 7, 8, later(), 9, 10
+        out = (first, d, c.y, c.z, e)
+        """)
+    assert result.error is None
+    assert result.namespace["out"] == (1, 7, 8, 9, 10)
 
 
 def test_unpacking_into_attributes(run):
