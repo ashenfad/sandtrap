@@ -924,12 +924,14 @@ class Policy:
         if self._find_registration_for(value) is not None:
             return True
         # A submodule whose own name says otherwise: ``os.path`` is
-        # ``posixpath``. It is importable under its parent's name.
+        # ``posixpath``. It is importable under its parent's name, and
+        # belongs to whatever grants the parent.
         name = getattr(obj, "__name__", None)
         if not isinstance(name, str) or type(attr) is not str:
             return False
-        full_name = f"{name}.{attr}"
-        return sys.modules.get(full_name) is value and self.is_import_allowed(full_name)
+        if sys.modules.get(f"{name}.{attr}") is not value:
+            return False
+        return bool(getattr(self._find_registration_for(obj), "recursive", False))
 
     def _find_registration_for(self, obj: Any) -> Any:
         """Find a policy registration that applies to the given object."""
@@ -971,9 +973,15 @@ class Policy:
             mod_name = getattr(obj, "__name__", "")
             parts = mod_name.split(".")
             for i in range(len(parts) - 1, 0, -1):
-                mreg = self.modules.get(".".join(parts[:i]))
-                if mreg is not None:
-                    return mreg if mreg.recursive else None
+                parent = ".".join(parts[:i])
+                mreg = self.modules.get(parent)
+                if mreg is None:
+                    # registered under a name of the embedder's choosing
+                    module = sys.modules.get(parent)
+                    mreg = self._reg_by_module_id.get(id(module))
+                    if mreg is None or mreg.obj is not module:
+                        continue
+                return mreg if mreg.recursive else None
 
         # Check if type(obj) is a registered class
         obj_type = type(obj)

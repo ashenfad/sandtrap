@@ -256,3 +256,39 @@ def test_a_submodule_under_another_name_stays_reachable():
         assert result.error is None, (code, result.error)
         assert result.namespace["x"] == "b"
     assert sb.exec("import os\nos.sys").error is not None
+
+
+def test_a_renamed_grant_hands_out_its_submodules_and_nothing_else():
+    policy = Policy()
+    policy.module(logging, name="log", recursive=True, exclude=("_*", "SysLogHandler"))
+    policy.module(os, name="system", recursive=True)
+    sb = Sandbox(policy)
+    for code in (
+        "import log\nlog.handlers.MemoryHandler",
+        "import log.handlers as h\nh.MemoryHandler",
+        "from log import handlers\nhandlers.MemoryHandler",
+        "from log.handlers import MemoryHandler",
+        "import system\nsystem.path.basename('a/b')",
+        "from system import path\npath.basename('a/b')",
+    ):
+        result = sb.exec(code)
+        assert result.error is None, (code, result.error)
+    for code in (
+        "import log\nlog.sys",
+        "import log\nlog.handlers.pickle",
+        "from log.handlers import pickle",
+        "import log.handlers.pickle as p",
+        "import system\nsystem.sys",
+        # the grant's filters hold in its submodules, as they do unrenamed
+        "import log\nlog.handlers.SysLogHandler",
+        "from log.handlers import SysLogHandler",
+    ):
+        assert sb.exec(code).error is not None, code
+
+
+def test_a_renamed_grant_that_is_not_recursive_keeps_its_submodules():
+    policy = Policy()
+    policy.module(logging, name="log")
+    sb = Sandbox(policy)
+    assert sb.exec("import log\nlog.getLevelName(10)").error is None
+    assert sb.exec("import log\nlog.handlers").error is not None
