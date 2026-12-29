@@ -215,8 +215,13 @@ def _dotted_only(pattern: Pattern | None) -> list[str]:
     return [p for p in pattern if isinstance(p, str) and "." in p]
 
 
-_BUILTIN_TYPES = frozenset(
-    (str, bytes, int, float, bool, complex, list, tuple, dict, set, frozenset, range)
+# By identity: a class can be unhashable, or say it equals another.
+_BUILTIN_TYPE_IDS = frozenset(
+    id(t)
+    for t in (
+        *(str, bytes, int, float, bool, complex),
+        *(list, tuple, dict, set, frozenset, range),
+    )
 )
 
 # A class's MRO and namespace as the interpreter keeps them, so that reading
@@ -947,7 +952,7 @@ class Policy:
         else:
             klass = obj if issubclass(type(obj), type) else type(obj)
             # nearly every read is of one of these, and none is covered
-            if klass in _BUILTIN_TYPES:
+            if id(klass) in _BUILTIN_TYPE_IDS:
                 return True
             mro = _class_mro(klass)
         for cls in mro:
