@@ -137,6 +137,26 @@ def _positive_seconds(name: str, value: Any) -> "float | None":
     return float(value)
 
 
+def _validate_grace(grace: Any) -> "float | None":
+    """How long ``cancel()`` gives the code before its worker is killed: a
+    finite number of seconds, ``0`` to kill it at once, or ``None`` never
+    to."""
+    if grace is not None and not isinstance(grace, bool) and grace == 0:
+        return 0.0
+    return _positive_seconds("grace", grace)
+
+
+def _refuse_grace(grace: Any) -> None:
+    """An in-process sandbox has no worker to kill after a cancel."""
+    if grace is not None:
+        raise ValueError(
+            "grace needs a worker to kill, and an in-process sandbox runs "
+            "the code in this process, where nothing can stop it: use process "
+            "or kernel isolation, or cancel() alone, which the code stops for "
+            "at its next checkpoint"
+        )
+
+
 def _refuse_deadline(deadline: Any) -> None:
     """An in-process sandbox has no worker to kill at a deadline."""
     if deadline is not None:
@@ -502,14 +522,19 @@ class Sandbox:
         self._cancel_flag.clear()
         forget(self._homes)
 
-    def cancel(self) -> None:
+    def cancel(self, *, grace: "float | None" = None) -> None:
         """Cancel the currently running execution.
 
         Safe to call from any thread.  The sandbox will raise
         ``StCancelled`` at the next checkpoint (loop iteration or
         function entry), or within 50 ms if the code is in a granted
         ``time.sleep``.
+
+        ``grace`` is refused here (``ValueError``): it kills the worker the
+        code runs in, and this sandbox has none. See
+        :meth:`ProcessSandbox.cancel <sandtrap.process.sandbox.ProcessSandbox.cancel>`.
         """
+        _refuse_grace(grace)
         self._cancel_flag.set()
 
     def _resolve_module_refs(

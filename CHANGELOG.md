@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- `cancel(grace=0.5)` stops code that `cancel()` alone can't, such as a long
+  matrix calculation. With process or kernel isolation, a worker still running
+  that many seconds later is killed. The result's error is `StCancelled`, and the
+  next execution starts a fresh worker.
+
+### Fixed
+
+- An execution cancelled while its worker is starting no longer runs. The cancel
+  was lost, and the code ran to its end.
+
 ## 0.11.1 - 2026-12-29
 
 ### Security

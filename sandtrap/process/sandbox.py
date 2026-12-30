@@ -22,7 +22,7 @@ from multiprocessing.reduction import ForkingPickler
 from types import ModuleType
 from typing import Any, Literal
 
-from ..errors import StDeadline, StForkUnsafe, StPolicyNotPortable
+from ..errors import StCancelled, StDeadline, StForkUnsafe, StPolicyNotPortable
 from ..policy import Policy
 from ..prints import PrintRendering
 from ..sandbox import (
@@ -31,6 +31,7 @@ from ..sandbox import (
     IsolationUnavailable,
     _validate_deadline,
     _validate_echo,
+    _validate_grace,
     _validate_keep,
     _validate_mode,
     _validate_modules,
@@ -565,6 +566,74 @@ def _neutralize_inherited_fds(fds: tuple[int, ...]) -> None:
                 os.close(devnull)
 
 
+class _Call:
+    """One execution, as :meth:`ProcessSandbox.cancel` reaches it.
+
+    A cancel with a grace kills the worker the execution was sent to, if it
+    is still running then. The lock keeps that to this execution: once
+    :meth:`end` has returned nothing here signals the worker, which may be
+    running the next one by then, or have been reaped.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._process: Any = None
+        self._cancelled = False
+        self._ended = False
+        self._kill_at: float | None = None
+        self._timer: threading.Timer | None = None
+        self.grace = 0.0
+        self.killed = False
+
+    def sent_to(self, process: Any) -> bool:
+        """Name the worker about to be given the execution: ``False``, and
+        nothing to send, if it was cancelled while that worker started."""
+        with self._lock:
+            self._process = process
+            return not self._cancelled
+
+    def cancel(self, grace: float | None) -> None:
+        """Note a cancel, and with a ``grace`` have the worker killed that
+        many seconds from now. The earliest such time asked for stands."""
+        with self._lock:
+            if self._ended:
+                return
+            self._cancelled = True
+            if grace is None:
+                return
+            kill_at = time.monotonic() + grace
+            if self._kill_at is not None and self._kill_at <= kill_at:
+                return
+            self._kill_at, self.grace = kill_at, grace
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(grace, self._kill)
+            self._timer.name = "sandtrap-cancel"
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _kill(self) -> None:
+        with self._lock:
+            if self._process is None or self._ended or self.killed:
+                return
+            self.killed = True
+            self._process.kill()
+
+    def end(self) -> bool:
+        """The execution is over: whether a cancel killed its worker."""
+        with self._lock:
+            self._ended = True
+            if self._timer is not None:
+                self._timer.cancel()
+            return self.killed
+
+    def error(self) -> StCancelled:
+        return StCancelled(
+            "Execution cancelled; it was still running "
+            f"{self.grace:g}s later, so its worker was killed"
+        )
+
+
 class _ReceiveWatchdog:
     """Ends an execution's receive that is still blocked at its deadline.
 
@@ -867,6 +936,10 @@ class ProcessSandbox:
             self._rpc_handlers.setdefault(FS_RPC_TARGET, fs_rpc_handler(filesystem))
             self._worker_fs = RemoteFSMarker()
 
+        # The executions cancel() reaches: more than one only while a start
+        # hook runs its own inside the execution that started the worker.
+        self._calls: list[_Call] = []
+        self._calls_lock = threading.Lock()
         # Under supervise_tree, a Tree standing in for the worker's process.
         self._process: multiprocessing.Process | Tree | None = None
         self._conn: multiprocessing.connection.Connection | None = None
@@ -1352,7 +1425,46 @@ class ProcessSandbox:
                 "Worker process is not running. "
                 "Use ProcessSandbox as a context manager to start it."
             )
-        self._ensure_worker()  # respawns after a crash
+        call = _Call()
+        with self._calls_lock:
+            self._calls.append(call)
+        try:
+            self._ensure_worker()  # respawns after a crash
+            return self._exec_call(
+                call,
+                source,
+                namespace=namespace,
+                modules=modules,
+                stdin=stdin,
+                argv=argv,
+                environ=environ,
+                echo=echo,
+                keep=keep,
+                timeout=timeout,
+                deadline=deadline,
+            )
+        finally:
+            call.end()
+            with self._calls_lock:
+                self._calls.remove(call)
+
+    def _exec_call(
+        self,
+        call: _Call,
+        source: str,
+        *,
+        namespace: Mapping[str, Any] | None,
+        modules: Mapping[str, Mapping[str, Any]] | None,
+        stdin: str | Any | None,
+        argv: list[str] | None,
+        environ: Mapping[str, str] | None,
+        echo: Literal["none", "last", "all"] | None,
+        keep: Collection[str] | None,
+        timeout: float | None,
+        deadline: float | None,
+    ) -> ExecResult:
+        """:meth:`exec` as ``call``, once its arguments are checked and
+        there is a worker."""
         # This call's worker and connection, held from here on: a shutdown
         # from another thread may clear the sandbox's own at any point.
         conn, process = self._conn, self._process
@@ -1364,7 +1476,7 @@ class ProcessSandbox:
             warnings.warn(
                 f"Namespace key {k!r} skipped: value is not picklable",
                 RuntimeWarning,
-                stacklevel=2,
+                stacklevel=3,
             )
         safe_modules: dict[str, dict[str, Any]] | None = None
         if modules is not None:
@@ -1376,9 +1488,13 @@ class ProcessSandbox:
                         f"Module attribute {mod_name}.{k} skipped: value is "
                         "not picklable",
                         RuntimeWarning,
-                        stacklevel=2,
+                        stacklevel=3,
                     )
                 safe_modules[mod_name] = safe_attrs or {}
+        if not call.sent_to(process):
+            # Cancelled while the worker started. A signal then reaches no
+            # execution, so the code would have run as if nothing was said.
+            return ExecResult(error=StCancelled("Execution cancelled"))
         try:
             conn.send(
                 ExecMsg(
@@ -1394,26 +1510,40 @@ class ProcessSandbox:
                 )
             )
         except OSError:
+            if call.end():
+                return self._kill_call(conn, process, call.error())
             self._cleanup(conn)
             return ExecResult(
                 error=RuntimeError("Worker process died during execution")
             )
-        return self._await_result(
+        result = self._await_result(
             conn,
             process,
             self._policy.timeout if timeout is None else timeout,
             deadline,
+            call,
         )
+        if call.end():
+            # Killed, perhaps just after it sent this result. Reaped before
+            # the next execution looks for a worker that is alive.
+            self._kill_call(conn, process, call.error())
+        return result
 
     def _await_result(
-        self, conn: Any, process: Any, timeout: float, deadline: float | None = None
+        self,
+        conn: Any,
+        process: Any,
+        timeout: float,
+        deadline: float | None = None,
+        call: _Call | None = None,
     ) -> ExecResult:
         """Receive messages from the worker until execution finishes.
 
         Dispatches RPC calls (``RpcCallMsg``) inline by invoking the
         registered handler and replying with ``RpcReturnMsg``.
         Returns when ``ResultMsg`` arrives, or the worker dies, becomes
-        unresponsive or outruns ``deadline`` (seconds from now).
+        unresponsive, outruns ``deadline`` (seconds from now) or is killed
+        by a cancel of ``call``.
 
         Unknown message types are warned-and-ignored so future
         protocol additions (e.g. streamed prints) don't break older
@@ -1431,21 +1561,31 @@ class ProcessSandbox:
         # sandbox's fields: a shutdown from another thread may clear those
         # while this waits, and the worker going that way is a death like
         # any other.
+        if call is None:
+            call = _Call()
         unresponsive_at = time.monotonic() + timeout + _UNRESPONSIVE_GRACE
         stop_at = None if deadline is None else time.monotonic() + deadline
         paused_at: float | None = None
-        died = ExecResult(error=RuntimeError("Worker process died during execution"))
         # A receive reads a frame to its end once it has begun, so with a
         # deadline a watchdog stands by to end one still blocked when it
         # passes. What a receive returns at or past the deadline is
         # discarded, so a late result is never a success.
         watchdog = None if stop_at is None else _ReceiveWatchdog(process, stop_at)
 
+        def gone() -> ExecResult:
+            if call.end():
+                return self._kill_call(conn, process, call.error())
+            self._cleanup(conn)
+            return ExecResult(
+                error=RuntimeError("Worker process died during execution")
+            )
+
         def late() -> ExecResult:
-            # The watchdog stops first, so nothing else signals the worker
-            # while it is killed and reaped here.
+            # The watchdog and a cancel's timer stop first, so nothing else
+            # signals the worker while it is killed and reaped here.
             if watchdog is not None:
                 watchdog.close()
+            call.end()
             return self._kill_call(
                 conn,
                 process,
@@ -1461,6 +1601,8 @@ class ProcessSandbox:
                 if stop_at is not None and now >= stop_at:
                     return late()
                 if paused_at is None and now >= unresponsive_at:
+                    if call.end():
+                        return gone()
                     return self._kill_call(
                         conn,
                         process,
@@ -1472,8 +1614,7 @@ class ProcessSandbox:
                 try:
                     if not process or not process.is_alive():
                         if not conn.poll(0.1):  # else a final message to take
-                            self._cleanup(conn)
-                            return died
+                            return gone()
                     elif not conn.poll(wait):
                         continue
                     if watchdog is not None and not watchdog.begin():
@@ -1486,8 +1627,7 @@ class ProcessSandbox:
                 except (EOFError, OSError):
                     if stop_at is not None and time.monotonic() >= stop_at:
                         return late()  # the watchdog's kill, or late anyway
-                    self._cleanup(conn)
-                    return died
+                    return gone()
                 if stop_at is not None and time.monotonic() >= stop_at:
                     self._discard_spooled(msg)
                     return late()
@@ -1666,15 +1806,33 @@ class ProcessSandbox:
             ),
         )
 
-    def cancel(self) -> None:
+    def cancel(self, *, grace: float | None = None) -> None:
         """Cancel the currently running execution.
 
-        Safe to call from any thread.  Sends SIGUSR1 to the worker
-        process, which triggers ``Sandbox.cancel()`` in the child.
+        Safe to call from any thread, and it doesn't wait for the
+        execution to end. Sends SIGUSR1 to the worker process, which
+        triggers ``Sandbox.cancel()`` in the child: the code stops with
+        ``StCancelled`` at its next checkpoint, and keeps its worker.
+
+        Code in a call that doesn't return reaches no checkpoint. With
+        ``grace``, a number of seconds, an execution still running that
+        long after the cancel has its worker killed (``0``: at once). Its
+        error is a ``StCancelled`` too, but its output and namespace are
+        lost with the worker, and the next execution starts a fresh one.
+        Of several cancels, the earliest kill stands. ``grace`` never
+        reaches past the execution it was asked for.
+
+        An execution whose worker is still starting ends as cancelled
+        without running, once the worker has started.
         """
-        if self._process is not None and self._process.is_alive():
+        grace = _validate_grace(grace)
+        with self._calls_lock:
+            for call in self._calls:
+                call.cancel(grace)
+        process = self._process
+        if process is not None and process.is_alive():
             try:
-                os.kill(self._process.pid, signal.SIGUSR1)
+                os.kill(process.pid, signal.SIGUSR1)
             except (OSError, ProcessLookupError):
                 pass
 
