@@ -86,7 +86,22 @@ timer.start()
 result = sb.exec("while True: pass")
 ```
 
-`cancel()` sends `SIGUSR1` to the worker process, which triggers cancellation in the child.
+`cancel()` sends `SIGUSR1` to the worker process, which triggers cancellation in the child. The code stops with `StCancelled` at its next checkpoint, and its worker stays for the next execution.
+
+Code inside one long call, such as a matrix decomposition or a slow regex, reaches no checkpoint until that call returns. Pass `grace` to stop it anyway:
+
+```python
+sb.cancel(grace=0.5)
+```
+
+- An execution still running that many seconds after the cancel has its worker killed. `grace=0` kills it at once.
+- Its error is a `StCancelled` too. Its output and namespace are lost with the worker, and the next execution starts a fresh one, as after a crash.
+- Code that stops in time keeps its worker and its output, and the grace never reaches a later execution.
+- Of several cancels, the earliest kill stands.
+- An RPC handler runs in this process, in the execution's own wait, so a killed execution returns only once its handler does.
+- Under `isolation="none"` there is no worker to kill, and `cancel()` refuses `grace` with `ValueError`.
+
+An execution cancelled while its worker is still starting ends with `StCancelled` without running.
 
 ## Filesystem options
 
